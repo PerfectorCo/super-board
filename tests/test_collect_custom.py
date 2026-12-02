@@ -78,6 +78,7 @@ class Classify(Base):
 
     def test_builtin_and_unknown(self):
         self.assertEqual(cu.classify("sentry")["kind"], "builtin")
+        self.assertEqual(cu.classify("tasks")["kind"], "builtin")
         code, r = run(["classify", "no such thing here"])
         self.assertEqual(code, 2)
         self.assertIn("couldn't read", r["error"])

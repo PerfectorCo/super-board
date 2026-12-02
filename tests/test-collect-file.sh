@@ -101,6 +101,10 @@ case "$1 ${2:-}" in
     hits="${STUB_HITS:-[]}"
     echo "$hits" | jq '[{data:{repository:{issues:{totalCount:length,pageInfo:{hasNextPage:false,endCursor:null},nodes:.}}}}]' ;;
   "issue view")    echo "https://github.com/acme/app/issues/55" ;;
+  "api rate_limit") echo '{"resources":{"core":{"remaining":5000,"reset":0},"graphql":{"remaining":5000,"reset":0}}}' ;;
+  "api repos/acme/app/issues/412") echo 900412 ;;
+  "api -X")
+    case "$*" in *sub_issues*) [ "${STUB_SUBISSUE_FAIL:-}" = 1 ] && { echo "HTTP 404" >&2; exit 1; }; echo '{}' ;; esac ;;
   "issue create")
     prev=""
     for a in "$@"; do [ "$prev" = "--body-file" ] && [ -r "$a" ] && cat "$a" > "$BODY_LOG"; prev="$a"; done
@@ -263,6 +267,35 @@ is "all-state duplicate outage halts collector" 79 "$RC"
 WRITES=$(awk '/^(issue (create|comment|edit)|label create|project (item-add|item-edit)) /' "$GH_LOG")
 is "duplicate outage makes no mutations" "" "$WRITES"
 rm -f "$SB_GITHUB_HALT_FILE"
+
+echo "── tasks source (hand-written task files) and --parent"
+TASK=(--type feature --source tasks --title "Export CSV" --body-file "$WORK/fix.md" --fingerprint "task|T-0001")
+OUT=$(run "${TASK[@]}")
+is  "tasks dry-run plans a filing" "would-file|feature|Export CSV|Backlog" "$OUT"
+OUT=$(run "${TASK[@]}" --yes)
+is  "tasks files the issue" "412" "$OUT"
+has "labels collect:tasks" "$(cat "$GH_LOG")" "collect:tasks"
+has "stamps the task fingerprint" "$(cat "$BODY_LOG")" "super-collect-fingerprint: task|T-0001"
+lacks "no sub-issue call without --parent" "$(cat "$GH_LOG")" "sub_issues"
+is  "tasks fp must start task|" 64 "$(run --type feature --source tasks --title T --body-file "$WORK/fix.md" --fingerprint "err|x" >/dev/null; echo $?)"
+has "names the task| prefix" "$(cat "$WORK/err")" "must start with 'task|'"
+is  "--parent takes digits" 64 "$(run "${TASK[@]}" --parent abc >/dev/null; echo $?)"
+OUT=$(run --type feature --source tasks --title "Export CSV again" --body-file "$WORK/fix.md" --fingerprint "task|T-0001-1" --parent 300 --yes)
+is  "child returns the new issue" "412" "$OUT"
+has "links as a sub-issue of the parent" "$(cat "$GH_LOG")" "issues/300/sub_issues"
+has "sends the new issue's id" "$(cat "$GH_LOG")" "sub_issue_id=900412"
+has "checks quota before linking" "$(cat "$GH_LOG")" "api rate_limit"
+has "body names the parent" "$(cat "$BODY_LOG")" "Child of #300"
+CTX=$(awk '/^## Context/{on=1; next} /^## /{on=0} on' "$BODY_LOG")
+has "parent line sits in Context" "$CTX" "Child of #300"
+RC=0
+OUT=$(STUB_SUBISSUE_FAIL=1 run --type feature --source tasks --title "Export CSV again" --body-file "$WORK/fix.md" --fingerprint "task|T-0001-1" --parent 300 --yes) || RC=$?
+is  "link failure keeps exit 0" 0 "$RC"
+is  "link failure still prints the issue" "412" "$OUT"
+has "link failure is reported" "$(cat "$WORK/err")" "parent link failed #300"
+OUT=$(STUB_HITS='[{"number":301,"state":"OPEN","body":"task|T-0001-1"}]' run --type feature --source tasks --title T --body-file "$WORK/fix.md" --fingerprint "task|T-0001-1" --parent 300 --yes)
+is  "changed task comments on its open card" "301" "$OUT"
+lacks "no sub-issue link on a duplicate comment" "$(cat "$GH_LOG")" "sub_issues"
 
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]
