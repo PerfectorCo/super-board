@@ -385,6 +385,168 @@ def cmd_list(args) -> int:
     return 0
 
 
+# ── sync / write ───────────────────────────────────────────────────────────
+
+DUP_RE = re.compile(r"^Duplicate of #(\d+)")
+PR_RE = re.compile(r"/pull/(\d+)")
+
+
+def _num(v) -> int | None:
+    m = re.fullmatch(r"#?(\d+)", str(v or "").strip())
+    return int(m.group(1)) if m else None
+
+
+def board_index(board: dict) -> dict[int, dict]:
+    out = {}
+    for it in (board or {}).get("items", []):
+        n = _num((it.get("content") or {}).get("number"))
+        if n is not None:
+            out[n] = it
+    return out
+
+
+def board_status(it: dict) -> str:
+    labels = [l.get("name") if isinstance(l, dict) else l for l in it.get("labels") or []]
+    status = it.get("status") or "No status"
+    return status + (" · triage" if "needs-triage" in labels else "")
+
+
+def board_pr(it: dict) -> str | None:
+    nums = [m.group(1) for u in it.get("linked pull requests") or [] for m in [PR_RE.search(str(u))] if m]
+    return f"#{nums[-1]}" if nums else None
+
+
+def sync_rows(rows: list[Row], board: dict) -> list[dict]:
+    """Proposed status/PR changes, board column wins. Pure: rows are not changed."""
+    idx = board_index(board)
+    changes = []
+    for r in rows:
+        to, pr = r.status, r.pr
+        if r.card != NONE:
+            if r.status == "Missing":
+                continue
+            it = idx.get(_num(r.card))
+            if it is None:
+                to = "Off board"
+            else:
+                to, pr = board_status(it), board_pr(it) or r.pr
+        else:
+            m = DUP_RE.match(r.status)
+            if not m or _num(m.group(1)) not in idx:
+                continue
+            to = f"Duplicate of #{m.group(1)} · {board_status(idx[int(m.group(1))])}"
+        if (to, pr) != (r.status, r.pr):
+            changes.append({"id": r.id, "from": r.status, "to": to, "pr": pr})
+    return changes
+
+
+def _read_json(path: str):
+    with open(path) as fh:
+        return json.load(fh)
+
+
+def cmd_sync(args) -> int:
+    try:
+        led = load_ledger(Path(args.root))
+    except LedgerError as e:
+        return fail(str(e))
+    emit({"changes": sync_rows(led.rows, _read_json(args.board))})
+    return 0
+
+
+def cmd_write(args) -> int:
+    root = Path(args.root)
+    try:
+        led = load_ledger(root)
+    except LedgerError as e:
+        return fail(str(e))
+    results = _read_json(args.results)
+    if isinstance(results, dict):
+        results = results.get("results", [])
+    board = _read_json(args.board) if args.board else None
+    idx = board_index(board)
+    today = args.today
+    by_id = {r.id: r for r in led.rows}
+    lines: list[str] = []
+    touched: set[str] = set()
+
+    for res in results:
+        task_id = res.get("id", "")
+        if not ID_RE.match(task_id):
+            print(f"skipped result without a task ID: {res!r}", file=sys.stderr)
+            continue
+        verdict = res.get("verdict")
+        r = by_id.get(task_id)
+        if verdict == "missing":
+            if r and r.status != "Missing":
+                r.status, r.updated = "Missing", today
+                touched.add(task_id)
+                lines.append(f"{today} · {task_id} ({r.task}) → file missing")
+            continue
+        is_new = r is None
+        if is_new:
+            r = Row(task_id, res.get("path") or "", "New", NONE, NONE, NONE, NONE, today,
+                    res.get("feature") or UNGROUPED)
+            led.rows.append(r)
+            by_id[task_id] = r
+        r.task = res.get("path") or r.task
+        r.hash = str(res.get("hash") or r.hash)
+        r.feature = res.get("feature") or r.feature
+        r.parent = res.get("parent") or r.parent
+        r.updated = today
+        touched.add(task_id)
+
+        n = _num(res.get("card"))
+        reason = (res.get("reason") or "").strip()
+        head = f"{today} · {task_id} ({r.task}) → "
+        if verdict in ("filed", "needs-triage") and n is not None:
+            r.card = f"#{n}"
+            it = idx.get(n)
+            r.status = board_status(it) if it else "Backlog"
+            if verdict == "needs-triage" and not r.status.endswith(" · triage"):
+                r.status += " · triage"
+            parent = by_id.get(r.parent)
+            reopen = res.get("change") == "reopen" or (
+                is_new and parent is not None and parent.task == r.task)
+            if reopen:
+                pc = parent.card if parent and parent.card != NONE else "?"
+                line = f"reopened from {r.parent}, filed #{n} (child of {pc})"
+            elif verdict == "needs-triage":
+                line = f"needs-triage #{n}"
+            else:
+                line = f"filed #{n} ({res.get('type') or 'feature'})"
+            if res.get("parent_link") == "failed":
+                line += " · parent link failed"
+        elif verdict == "duplicate":
+            d = _num(res.get("dup_of"))
+            r.status = f"Duplicate of #{d}" + (f" · {board_status(idx[d])}" if d in idx else "")
+            line = f"duplicate of #{d}"
+        elif verdict == "dropped":
+            r.status, line = "Dropped", "dropped"
+        elif verdict == "commented":
+            line = f"file changed, commented on {r.card if r.card != NONE else '#' + str(n)}"
+        else:  # failed, or filed without a card number
+            r.status, line = "New", "filing failed"
+        lines.append(head + line + (f" · {reason}" if reason else ""))
+
+    if board is not None:
+        for ch in sync_rows([r for r in led.rows if r.id not in touched], board):
+            r = by_id[ch["id"]]
+            r.status, r.pr, r.updated = ch["to"], ch["pr"], today
+            lines.append(f"{today} · {r.id} → {ch['from']} → {ch['to']}"
+                         + (f" · PR {ch['pr']}" if ch["pr"] != NONE else ""))
+
+    features = render_ledger(led)
+    if not args.yes:
+        emit({"status": "dry-run", "features": features, "decisions": lines})
+        return 0
+    (root / "FEATURES.md").write_text(features)
+    if lines:
+        append_decisions(root, lines)
+    emit({"status": "written", "rows": len(led.rows), "decisions": len(lines)})
+    return 0
+
+
 # ── CLI ─────────────────────────────────────────────────────────────────────
 
 class _Parser(argparse.ArgumentParser):
@@ -412,6 +574,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--root", default=".")
     p.add_argument("--dir", default="tasks")
     p.set_defaults(func=cmd_list)
+
+    p = sub.add_parser("sync", help="proposed row status/PR changes from a board snapshot (read-only)")
+    p.add_argument("--board", required=True)
+    p.add_argument("--root", default=".")
+    p.set_defaults(func=cmd_sync)
+
+    p = sub.add_parser("write", help="apply results (+ board sync) to FEATURES.md and DECISIONS.md")
+    p.add_argument("--results", required=True)
+    p.add_argument("--board")
+    p.add_argument("--root", default=".")
+    p.add_argument("--yes", action="store_true")
+    p.add_argument("--today", default=today, help=argparse.SUPPRESS)
+    p.set_defaults(func=cmd_write)
     return ap
 
 

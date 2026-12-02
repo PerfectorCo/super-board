@@ -386,5 +386,166 @@ class List(Project):
         self.assertEqual(rc, 2, out)
 
 
+def item(n, status, labels=(), prs=()):
+    return {"status": status, "labels": list(labels), "content": {"number": n, "type": "Issue"},
+            "linked pull requests": [f"https://github.com/o/r/pull/{p}" for p in prs]}
+
+
+class SyncWrite(Project):
+    def board(self, *items):
+        p = Path(self._d.name) / "board.json"
+        p.write_text(json.dumps({"items": list(items)}))
+        return p
+
+    def results(self, *items):
+        p = Path(self._d.name) / "results.json"
+        p.write_text(json.dumps(list(items)))
+        return p
+
+    def write(self, results, *extra, yes=True):
+        return run("write", "--results", results, "--root", self.root, "--today", "2026-12-02", *extra,
+                   *(["--yes"] if yes else []))
+
+    def test_sync_board_wins(self):
+        seed(self.root, [row("T-0001", "tasks/a.md", "Backlog", "#412"),
+                         row("T-0002", "tasks/b.md", "Backlog · triage", "#418"),
+                         row("T-0003", "tasks/c.md", "Duplicate of #412"),
+                         row("T-0004", "tasks/d.md", "New")])
+        before = (self.root / "FEATURES.md").read_text()
+        rc, out = run("sync", "--board", self.board(item(412, "Building", prs=[414, 415]),
+                                                    item(418, "Backlog", ["needs-triage"])), "--root", self.root)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out["changes"], [{"id": "T-0001", "from": "Backlog", "to": "Building", "pr": "#415"},
+                                          {"id": "T-0003", "from": "Duplicate of #412",
+                                           "to": "Duplicate of #412 · Building", "pr": "—"}])
+        self.assertEqual((self.root / "FEATURES.md").read_text(), before)  # sync is read-only
+
+    def test_sync_missing_card_off_board(self):
+        seed(self.root, [row("T-0001", "tasks/a.md", "Review", "#500"), row("T-0002", "tasks/b.md", "Missing", "#501")])
+        rc, out = run("sync", "--board", self.board(item(1, "Done")), "--root", self.root)
+        self.assertEqual(out["changes"], [{"id": "T-0001", "from": "Review", "to": "Off board", "pr": "—"}])
+        rc, out = self.write(self.results(), "--board", self.board(item(1, "Done")))
+        self.assertEqual(rc, 0, out)
+        led = ct.parse_ledger((self.root / "FEATURES.md").read_text())
+        self.assertEqual([(r.id, r.status, r.card) for r in led.rows],
+                         [("T-0001", "Off board", "#500"), ("T-0002", "Missing", "#501")])
+        self.assertIn("- 2026-12-02 · T-0001 → Review → Off board\n", (self.root / "DECISIONS.md").read_text())
+
+    def test_write_dry_run_writes_nothing(self):
+        seed(self.root, [row("T-0001", "tasks/a.md")])
+        before = (self.root / "FEATURES.md").read_text()
+        res = self.results({"id": "T-0001", "path": "tasks/a.md", "feature": "Ungrouped", "parent": None,
+                            "hash": "11111111", "verdict": "filed", "card": 412, "dup_of": None,
+                            "reason": "verifier: real", "parent_link": None})
+        rc, out = self.write(res, yes=False)
+        self.assertEqual((rc, out["status"]), (0, "dry-run"), out)
+        self.assertIn("| T-0001 | tasks/a.md | Backlog | #412 |", out["features"])
+        self.assertEqual(out["decisions"], ["2026-12-02 · T-0001 (tasks/a.md) → filed #412 (feature) · verifier: real"])
+        self.assertEqual((self.root / "FEATURES.md").read_text(), before)
+        self.assertFalse((self.root / "DECISIONS.md").exists())
+
+    def test_write_filed_and_decisions(self):
+        res = self.results(
+            {"id": "T-0001", "path": "tasks/a.md", "feature": "Checkout", "parent": None, "hash": "11111111",
+             "verdict": "filed", "card": "#412", "type": "bug", "reason": "verifier: real, not on board"},
+            {"id": "T-0002", "path": "tasks/b.md", "feature": "Ungrouped", "hash": "22222222",
+             "verdict": "needs-triage", "card": 418, "reason": ""},
+            {"id": "T-0003", "path": "tasks/c.md", "hash": "33333333", "verdict": "duplicate", "dup_of": 301},
+            {"id": "T-0004", "path": "tasks/d.md", "hash": "44444444", "verdict": "dropped",
+             "reason": "already fixed in PR #377"},
+            {"id": "T-0005", "path": "tasks/e.md", "hash": "55555555", "verdict": "failed", "reason": "gh 502"})
+        rc, out = self.write(res, "--board", self.board(item(412, "Ready"), item(301, "QA")))
+        self.assertEqual((rc, out), (0, {"status": "written", "rows": 5, "decisions": 5}))
+        led = ct.parse_ledger((self.root / "FEATURES.md").read_text())
+        got = {r.id: (r.status, r.card, r.hash, r.feature, r.updated) for r in led.rows}
+        self.assertEqual(got["T-0001"], ("Ready", "#412", "11111111", "Checkout", "2026-12-02"))
+        self.assertEqual(got["T-0002"][:2], ("Backlog · triage", "#418"))
+        self.assertEqual(got["T-0003"][:2], ("Duplicate of #301 · QA", "—"))
+        self.assertEqual(got["T-0004"][:2], ("Dropped", "—"))
+        self.assertEqual(got["T-0005"][:2], ("New", "—"))
+        self.assertEqual((self.root / "DECISIONS.md").read_text(), "# Decisions\n\n"
+            "- 2026-12-02 · T-0001 (tasks/a.md) → filed #412 (bug) · verifier: real, not on board\n"
+            "- 2026-12-02 · T-0002 (tasks/b.md) → needs-triage #418\n"
+            "- 2026-12-02 · T-0003 (tasks/c.md) → duplicate of #301\n"
+            "- 2026-12-02 · T-0004 (tasks/d.md) → dropped · already fixed in PR #377\n"
+            "- 2026-12-02 · T-0005 (tasks/e.md) → filing failed · gh 502\n")
+
+    def test_write_commented_and_missing(self):
+        seed(self.root, [row("T-0001", "tasks/a.md", "Building", "#412", hash_="aaaaaaaa"),
+                         row("T-0002", "tasks/b.md", "Review", "#413")])
+        res = self.results({"id": "T-0001", "path": "tasks/a.md", "hash": "bbbbbbbb", "verdict": "commented",
+                            "card": "#412"},
+                           {"id": "T-0002", "verdict": "missing"})
+        rc, out = self.write(res)
+        led = ct.parse_ledger((self.root / "FEATURES.md").read_text())
+        self.assertEqual([(r.status, r.hash) for r in led.rows], [("Building", "bbbbbbbb"), ("Missing", "00000000")])
+        d = (self.root / "DECISIONS.md").read_text()
+        self.assertIn("T-0001 (tasks/a.md) → file changed, commented on #412", d)
+        self.assertIn("T-0002 (tasks/b.md) → file missing", d)
+
+    def test_write_reopen_child_row(self):
+        seed(self.root, [row("T-0004", "tasks/x.md", "Done", "#412", feature="Checkout")])
+        res = self.results({"id": "T-0004-1", "path": "tasks/x.md", "feature": "Checkout", "parent": "T-0004",
+                            "hash": "cccccccc", "verdict": "filed", "card": 431, "change": "reopen",
+                            "reason": "file changed after Done", "parent_link": "failed"})
+        rc, out = self.write(res, "--board", self.board(item(412, "Done")))
+        self.assertEqual(rc, 0, out)
+        led = ct.parse_ledger((self.root / "FEATURES.md").read_text())
+        child = [r for r in led.rows if r.id == "T-0004-1"][0]
+        self.assertEqual((child.parent, child.card, child.status, child.task), ("T-0004", "#431", "Backlog", "tasks/x.md"))
+        self.assertEqual([r.status for r in led.rows if r.id == "T-0004"], ["Done"])
+        self.assertIn("- 2026-12-02 · T-0004-1 (tasks/x.md) → reopened from T-0004, filed #431 (child of #412)"
+                      " · parent link failed · file changed after Done\n", (self.root / "DECISIONS.md").read_text())
+
+    def test_write_filed_card_not_yet_on_board(self):
+        # the snapshot is taken before filing: a card filed this run is not "Off board"
+        res = self.results({"id": "T-0001", "path": "tasks/a.md", "hash": "1", "verdict": "filed", "card": 999})
+        rc, out = self.write(res, "--board", self.board(item(1, "Done")))
+        led = ct.parse_ledger((self.root / "FEATURES.md").read_text())
+        self.assertEqual(led.rows[0].status, "Backlog")
+
+    def test_write_keeps_text_outside_markers(self):
+        (self.root / "FEATURES.md").write_text(LEDGER)
+        rc, out = self.write(self.results({"id": "T-0009", "path": "tasks/export-csv.md", "hash": "77b0d4aa",
+                                           "verdict": "commented", "card": "#418"}))
+        self.assertEqual(rc, 0, out)
+        text = (self.root / "FEATURES.md").read_text()
+        b, e = LEDGER.index(ct.BEGIN), LEDGER.index(ct.END) + len(ct.END)
+        self.assertTrue(text.startswith(LEDGER[:b]))
+        self.assertTrue(text.endswith(LEDGER[e:]))
+
+    def test_write_appends_block_to_plain_file(self):
+        (self.root / "FEATURES.md").write_text("# My features\n\nhand notes\n")
+        rc, out = self.write(self.results({"id": "T-0001", "path": "tasks/a.md", "hash": "1", "verdict": "dropped"}))
+        text = (self.root / "FEATURES.md").read_text()
+        self.assertTrue(text.startswith("# My features\n\nhand notes\n\n" + ct.BEGIN), text)
+
+    def test_write_creates_ledger(self):
+        rc, out = self.write(self.results({"id": "T-0001", "path": "tasks/a.md", "hash": "1", "verdict": "dropped"}))
+        self.assertEqual(rc, 0, out)
+        text = (self.root / "FEATURES.md").read_text()
+        self.assertTrue(text.startswith("# Features\n\n" + ct.BEGIN + "\n## Ungrouped\n"), text)
+        self.assertTrue(text.endswith(ct.END + "\n"))
+
+    def test_write_broken_markers_exit_2(self):
+        (self.root / "FEATURES.md").write_text("x\n" + ct.BEGIN + "\n")
+        rc, out = self.write(self.results({"id": "T-0001", "path": "tasks/a.md", "hash": "1", "verdict": "dropped"}))
+        self.assertEqual(rc, 2, out)
+        self.assertEqual((self.root / "FEATURES.md").read_text(), "x\n" + ct.BEGIN + "\n")
+        self.assertFalse((self.root / "DECISIONS.md").exists())
+
+    def test_write_never_runs_git(self):
+        stub = Path(self._d.name) / "bin"
+        stub.mkdir()
+        marker = Path(self._d.name) / "git-ran"
+        (stub / "git").write_text(f"#!/bin/sh\ntouch {marker}\n")
+        (stub / "git").chmod(0o755)
+        env = dict(os.environ, PATH=f"{stub}:{os.environ['PATH']}")
+        res = self.results({"id": "T-0001", "path": "tasks/a.md", "hash": "1", "verdict": "filed", "card": 1})
+        rc, out = run("write", "--results", res, "--root", self.root, "--yes", env=env)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(marker.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
