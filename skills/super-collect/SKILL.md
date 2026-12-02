@@ -1,6 +1,6 @@
 ---
 name: super-collect
-description: Find problems in one project, verify each, write one findings doc and hand it to Matt Pocock's /to-spec then /to-tickets; 1–5 tickets go to /implement-spec, 6+ to the super-board Backlog (no /to-spec or /to-tickets installed → files straight into Backlog). Source plug-ins - sentry (app errors), posthog (exceptions, rage/dead clicks, failure events, web vitals, tracking gaps), github (issues not on the board), prs (recurring problems in merged PRs and their review comments), architecture (refactor findings), plus any custom source added in onboard (an MCP server, HTTP API, CLI command or app). Each candidate is checked by one fresh verifier first. Dry-run by default. Use when the user says "super-collect", "/super-collect", "/super-collect sentry", "collect tickets", "triage errors onto the board", "what keeps breaking", or "find refactors".
+description: Find problems in one project, verify each, write one findings doc and hand it to Matt Pocock's /to-spec then /to-tickets; 1–5 tickets go to /implement-spec, 6+ to the super-board Backlog (no /to-spec or /to-tickets installed → files straight into Backlog). Source plug-ins - sentry (app errors), posthog (exceptions, rage/dead clicks, failure events, web vitals, tracking gaps), github (issues not on the board), prs (recurring problems in merged PRs and their review comments), architecture (refactor findings), tasks (hand-written task files in ./tasks, tracked in FEATURES.md), plus any custom source added in onboard (an MCP server, HTTP API, CLI command or app). Each candidate is checked by one fresh verifier first. Dry-run by default. Use when the user says "super-collect", "/super-collect", "/super-collect sentry", "collect tickets", "triage errors onto the board", "what keeps breaking", or "find refactors".
 ---
 
 # super-collect — find problems, hand them to the planning chain
@@ -26,7 +26,7 @@ files onto that project's board. The whole rule in plain words:
 | Command | Does |
 |---|---|
 | `/super-collect` | every source enabled in `collect.sources` |
-| `/super-collect <source> [<source>…]` | just those: `sentry`, `posthog`, `github`, `prs`, `architecture`, or a custom source's `name` |
+| `/super-collect <source> [<source>…]` | just those: `sentry`, `posthog`, `github`, `prs`, `architecture`, `tasks`, or a custom source's `name` |
 | `--since 30d` / `--since 2026-09-01` | window; default `collect.window_days`, else 14 days |
 | `--yes` | write and file without the confirm step (never skips verify or dedupe) |
 | `--direct` | skip the planning chain: file each finding straight into Backlog |
@@ -65,6 +65,7 @@ Scripts live in `.claude/skills/super-collect/scripts/` (`S=` below). Every fetc
 | `github` | Read open candidates with `gh issue list --state open --json number,title,body,labels,url --limit 300` (a full 300 is capped coverage, not a complete repo inventory), minus issues on the board and `source:*` labels | real work → **adopt** (`--adopt <n>`), never copied |
 | `prs` | `python3 $S/collect_prs.py list --since <w>` — one GraphQL search `is:pr is:merged merged:>=DATE`, paginated, with comments, reviews and review threads (human and bot), super-review reports flagged (`<!-- super-review:report -->`) | one recurring root cause → `fix` / `refactor` / `feature`, fp `prs|<boundary>|<cause>` |
 | `architecture` | read-only finder sub-agent (below) | one finding → `refactor`, fp `arch|<module>|<problem>` |
+| `tasks` | `python3 $S/collect_tasks.py list --root .` — reads FEATURES.md first, then `tasks/` for paths and hashes (no GitHub calls) | one task file → its own `type` (default `feature`), `--source tasks`, fp `task|<id>`; always the direct path (below) |
 | custom (`collect.custom[]`) | `python3 $S/collect_custom.py list --since <w>` — http and cli sources run in the script; an `mcp` source comes back `status: agent`: call that server's read/list tool yourself (read-only), then pipe its JSON into `collect_custom.py normalize --name <n>` | one candidate → `bug` (errors, incidents) or `feature` (requests), `--source custom`, fp `custom|<name>|<key>` (the script emits it) |
 
 ### custom sources
@@ -76,6 +77,53 @@ map?}` to this project's config and its `name` to `collect.sources`. Here they r
 source: every candidate goes to the same verifier and the same filer. A source that cannot be
 reached is `unavailable`, never `empty`. A command that looks like it changes something is refused
 by the script — never work around that.
+
+### tasks
+
+Hand-written tasks, one Markdown file each under `./tasks/` (`collect.tasks.dir`, default
+`tasks`). `/super-task <brief.md> [<parent-id>]` creates them with an ID; a hand-written file
+works too. Optional front matter: `id` (`T-0001`, child `T-0001-1`), `parent` (a task ID),
+`feature` (the FEATURES.md group; else the first subfolder, else `Ungrouped`), `type`
+(`bug|feature|refactor|fix`, default `feature`), `priority` (default `medium`). Title = first
+`# ` heading, else the file name. Ignored: `tasks/README.md`, names starting `_` or `.`, and
+anything under `tasks/done/`.
+
+Two files at the project root keep the record. **FEATURES.md** has one row per task inside the
+`<!-- super-collect:tasks:begin -->` / `<!-- super-collect:tasks:end -->` block (ID · Task ·
+Status · Card · Parent · PR · Hash · Updated, grouped by feature); text outside the markers is
+the user's. **DECISIONS.md** is append-only: one line per decision per run, with the reason.
+Only `collect_tasks.py` writes them.
+
+A run, in order:
+
+1. `python3 $S/collect_tasks.py list --root .` → `candidates` (each with `id`, `change`,
+   `fingerprint`, `hash`, `card`, `parent`, `parent_card`), `unchanged`, `missing`. A settled
+   row whose file hash is unchanged is skipped without opening the file; `New` rows are retried.
+2. Each candidate goes to the verifier (see "For tasks" under Verify).
+3. File it with `super-collect-file.sh --source tasks --fingerprint task|<id>`, by `change`:
+   - `new` → a new card; add `--parent <parent_card digits>` when `parent_card` is set.
+   - `changed` → the card is open: the same fingerprint lands on the filer's open-hit comment
+     path ("task file changed"; digest receipts skip an identical repeat). Verdict `commented`.
+   - `reopen` → the card is Done or off the board: the candidate already carries the next child
+     ID of the original task; file it as a new card with `--parent <parent_card digits>`.
+   The body is the task text filled into writing-standard § 3 (Problem · Context · Fix ·
+   Acceptance Criteria · Risk), with the original text kept under Context; a file that already
+   has the sections is filed as written. A child whose parent has no card yet is filed without
+   `--parent`; the link is made on the run that files the parent. A failed link prints
+   `parent link failed #n`: record `parent_link: "failed"`, the body still names the parent.
+4. Write the results as one JSON array, one item per candidate (`id`, `path`, `feature`,
+   `parent`, `hash`, `type`, `change`, `verdict` = `filed | needs-triage | duplicate | dropped |
+   failed | commented`, `card`, `dup_of`, `reason`, `parent_link`) plus `{"id", "verdict":
+   "missing"}` for each `missing` ID. Then `python3 $S/collect_tasks.py write --results <r.json>
+   --board <snapshot.json> --root .` prints the new block and the DECISIONS.md lines (dry run);
+   on confirm add `--yes`. The board column wins: Status, Card and PR come from the board
+   snapshot this run already took (`collect_tasks.py sync` shows the changes alone) — no extra
+   GitHub reads. A card not in the snapshot shows `Off board`; a row is never deleted.
+
+FEATURES.md and DECISIONS.md are **never committed** by super-collect: no add, no commit, no
+push. They stay as local edits until the user commits them, and the board's clean-tree checks
+ignore exactly these two root paths (`git status --porcelain -- . ':!FEATURES.md' ':!DECISIONS.md'`).
+super-collect never edits a task file.
 
 ### posthog signals
 
@@ -153,9 +201,14 @@ evidence: [links], note}`. `duplicate` names the card; the filer then comments o
 not a drop**: `needs-triage` files the card with `--label needs-triage`. Report every drop with its
 evidence.
 
+**For tasks** the verifier checks **Duplicate** and **Already done** (step 3) only: a task is
+intent, so Real and Still happening do not apply, and it never returns `drop-noise` or
+`drop-stale`. Already done → `dropped` with the PR or issue that did it; unclear → `needs-triage`.
+
 ## Hand-off — findings doc, /to-spec, /to-tickets
 
-After Verify, pick the route:
+After Verify, pick the route. Tasks always take the direct path (**Filing**): a hand-written
+task is already a ticket, so it never goes into the findings doc.
 
 ```bash
 python3 $S/collect_handoff.py route --root .     # {"route": "planning" | "backlog", "missing": [...], "reason": ...}
@@ -198,8 +251,8 @@ The direct path (no planning chain, `--direct`, adopting a `github` issue, a dup
 
 ```bash
 $S/super-collect-file.sh --config <cfg> --type bug|feature|refactor|fix \
-  --source sentry|posthog|github|prs|architecture|custom --title "<one line>" --body-file <md> \
-  --fingerprint "<key>" [--priority p] [--area a] [--label needs-triage] [--label ux] [--yes]
+  --source sentry|posthog|github|prs|architecture|custom|tasks --title "<one line>" --body-file <md> \
+  --fingerprint "<key>" [--priority p] [--area a] [--label needs-triage] [--label ux] [--parent <n>] [--yes]
 $S/super-collect-file.sh --config <cfg> --adopt <n> --type <t> [--yes]
 ```
 
@@ -212,7 +265,10 @@ $S/super-collect-file.sh --config <cfg> --adopt <n> --type <t> [--yes]
   links and counts — never secrets or user PII. The filer refuses a body that misses a section.
 - **Fingerprint per source** (the filer rejects a mismatch): sentry `err|sentry|<id>`, posthog
   `posthog|<signal>|<key>` (fetchers emit it) or `gap|<workflow>`, github `github|<n>`, prs
-  `prs|<boundary>|<cause>`, architecture `arch|<module>|<problem>`, custom `custom|<name>|<key>`.
+  `prs|<boundary>|<cause>`, architecture `arch|<module>|<problem>`, custom `custom|<name>|<key>`, tasks `task|<id>`.
+- **`--parent <n>`** (tasks): after a new filing, link the issue as a sub-issue of #n and add
+  `- Child of #n` to the body's Context. A failed link prints `parent link failed #n` and the
+  exit stays 0. Not used on a duplicate comment or with `--adopt`.
 - **Dedupe** uses complete guarded paginated issue history, exact-fingerprint, repo-wide, any label: an open hit gets a "Seen again" comment; a
   closed-only hit is a **recurrence**, filed again naming the closed issue.
 - **Column** is the board's holding column (`Backlog`, else `Todo`/`To do`/`Triage`/`Inbox`); none
@@ -234,6 +290,7 @@ Spec       #430  ← /to-spec
 Tickets    #431–#438 (8)  ← /to-tickets
 Build      6+ tickets → super-board: #431–#438 adopted into Backlog
 Duplicate  #301 ← Sentry 4502 (comment added)
+Tasks      read 6 (2 new, 1 changed, 3 unchanged) · synced 4 · reopened 1 · FEATURES.md, DECISIONS.md updated (not committed)
 Dropped    Sentry 4490 drop-fixed — resolved in web@1.4.0, not seen since (PR #377)
 Report     docs/super-board/runs/collect-funnel-2026-10-02.md
 Next       /super-board lint  — nothing here is in Ready

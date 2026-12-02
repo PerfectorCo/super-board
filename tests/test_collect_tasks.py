@@ -547,5 +547,33 @@ class SyncWrite(Project):
         self.assertFalse(marker.exists())
 
 
+class Docs(unittest.TestCase):
+    EXEMPT = "':!FEATURES.md' ':!DECISIONS.md'"
+
+    def test_skill_documents_tasks(self):
+        s = (KIT / "skills/super-collect/SKILL.md").read_text()
+        for needle in ["collect_tasks.py list", "collect_tasks.py write", "task|<id>", "--parent",
+                       "FEATURES.md", "DECISIONS.md", "never committed", "/super-task", "### tasks",
+                       "Duplicate", "Already done", "--source sentry|posthog|github|prs|architecture|custom|tasks"]:
+            self.assertIn(needle, s)
+        head = s.split("---", 2)[1]
+        self.assertIn("tasks (hand-written task files in ./tasks", head)
+
+    def test_clean_tree_exemption_exact(self):
+        for f in ["skills/super-board/references/run.md", "skills/super-build/SKILL.md", "skills/super-qa/SKILL.md"]:
+            text = (KIT / f).read_text()
+            self.assertIn("git status --porcelain -- . " + self.EXEMPT, text, f)
+        # nothing wider: no other path is exempted anywhere
+        for f in ["skills/super-board/references/run.md", "skills/super-build/SKILL.md", "skills/super-qa/SKILL.md",
+                  "skills/super-collect/SKILL.md"]:
+            for m in __import__("re").findall(r"':!([^']+)'", (KIT / f).read_text()):
+                self.assertIn(m, ("FEATURES.md", "DECISIONS.md"), f)
+
+    def test_schema_lists_tasks(self):
+        s = (KIT / "skills/super-board/references/config-schema.json").read_text()
+        self.assertIn('"tasks"', s)
+        self.assertIn('"dir": "tasks"', s)
+
+
 if __name__ == "__main__":
     unittest.main()
