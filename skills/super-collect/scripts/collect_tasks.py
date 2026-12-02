@@ -15,9 +15,13 @@ Exits: 0 ok · 2 broken FEATURES.md markers / bad brief / unknown parent · 64 b
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
+import json
 import re
+import sys
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Iterable
 
@@ -168,11 +172,158 @@ def append_decisions(root: Path, lines: list[str]) -> None:
     path.write_text(text + "".join(f"- {l}\n" for l in lines))
 
 
+# ── project helpers ─────────────────────────────────────────────────────────
+
+IGNORED_NAMES = {"readme.md"}
+FILE_ID_RE = re.compile(r"^(T-\d{4,}(?:-\d+)*)-")
+
+
+def load_ledger(root: Path) -> Ledger:
+    """FEATURES.md as a Ledger ready to render back; a missing file or block gets one."""
+    path = Path(root) / "FEATURES.md"
+    text = path.read_text() if path.exists() else ""
+    led = parse_ledger(text)
+    if BEGIN not in text:
+        led.before = (text.rstrip("\n") + "\n\n") if text.strip() else "# Features\n\n"
+        led.after = "\n"
+    return led
+
+
+def task_files(tasks_dir: Path) -> list[Path]:
+    if not tasks_dir.is_dir():
+        return []
+    out = []
+    for p in sorted(tasks_dir.rglob("*.md")):
+        rel = p.relative_to(tasks_dir)
+        if rel.parts[0] == "done" and len(rel.parts) > 1:
+            continue
+        if any(part.startswith((".", "_")) for part in rel.parts):
+            continue
+        if len(rel.parts) == 1 and p.name.lower() in IGNORED_NAMES:
+            continue
+        if p.is_file():
+            out.append(p)
+    return out
+
+
+def file_id(path: Path) -> str | None:
+    fm, _ = front_matter(path.read_text(errors="replace"))
+    if ID_RE.match(fm.get("id", "")):
+        return fm["id"]
+    m = FILE_ID_RE.match(path.name)
+    return m.group(1) if m else None
+
+
+def known_ids(led: Ledger, tasks_dir: Path) -> set[str]:
+    ids = {r.id for r in led.rows}
+    for p in task_files(tasks_dir):
+        fm, _ = front_matter(p.read_text(errors="replace"))
+        for cand in (fm.get("id", ""), (FILE_ID_RE.match(p.name) or [None, ""])[1]):
+            if cand and ID_RE.match(cand):
+                ids.add(cand)
+    return ids
+
+
+def title_of(body: str, fallback: str) -> str:
+    for line in body.splitlines():
+        if line.startswith("# "):
+            return line[2:].strip()
+    return fallback
+
+
+def emit(obj: dict) -> None:
+    print(json.dumps(obj, ensure_ascii=False))
+
+
+def fail(msg: str, rc: int = 2) -> int:
+    emit({"status": "error", "error": msg})
+    return rc
+
+
+# ── new ─────────────────────────────────────────────────────────────────────
+
+def cmd_new(args) -> int:
+    root = Path(args.root)
+    brief = Path(args.brief)
+    try:
+        text = brief.read_text()
+    except (OSError, UnicodeDecodeError) as e:
+        return fail(f"brief unreadable: {brief} ({e.__class__.__name__})")
+    if not text.strip():
+        return fail(f"brief is empty: {brief}")
+    try:
+        led = load_ledger(root)
+    except LedgerError as e:
+        return fail(str(e))
+    by_id = {r.id: r for r in led.rows}
+    parent = args.parent
+    if parent is not None:
+        if not ID_RE.match(parent):
+            return fail(f"parent must look like T-0007 or T-0007-1: {parent}")
+        if parent not in by_id:
+            return fail(f"parent {parent} is not in FEATURES.md")
+    tasks_dir = root / "tasks"
+    ids = known_ids(led, tasks_dir)
+    task_id = next_child_id(parent, ids) if parent else next_top_id(ids)
+
+    fm, body = front_matter(text)
+    feature = fm.get("feature") or (by_id[parent].feature if parent else "") or UNGROUPED
+    slug = slugify(title_of(body, brief.stem)) or "task"
+    folder = tasks_dir if feature == UNGROUPED else tasks_dir / (slugify(feature) or "ungrouped")
+    target = folder / f"{task_id}-{slug}.md"
+    rel = target.relative_to(root).as_posix()
+    if target.exists():
+        return fail(f"{rel} already exists")
+
+    header = [("id", task_id)] + ([("parent", parent)] if parent else []) + [
+        ("feature", feature), ("type", fm.get("type") or "feature"), ("priority", fm.get("priority") or "medium")]
+    content = "---\n" + "".join(f"{k}: {v}\n" for k, v in header) + "---\n" + body
+    out = {"status": "dry-run", "id": task_id, "path": rel, "feature": feature, "parent": parent}
+    if not args.yes:
+        emit(out)
+        return 0
+
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(target, "x") as fh:  # never overwrite
+        fh.write(content)
+    h = hashlib.sha256(content.encode()).hexdigest()[:8]
+    led.rows.append(Row(task_id, rel, "New", NONE, parent or NONE, NONE, h, args.today, feature))
+    (root / "FEATURES.md").write_text(render_ledger(led))
+    append_decisions(root, [f"{args.today} · {task_id} created from {args.brief}"
+                            + (f" · parent {parent}" if parent else "")])
+    out["status"] = "ok"
+    emit(out)
+    return 0
+
+
+# ── CLI ─────────────────────────────────────────────────────────────────────
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):  # bad args exit 64, not argparse's 2
+        self.print_usage(sys.stderr)
+        print(f"{self.prog}: error: {message}", file=sys.stderr)
+        raise SystemExit(64)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = _Parser(prog="collect_tasks.py", description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", parser_class=_Parser)
+    sub.required = True
+    today = date.today().isoformat()
+
+    p = sub.add_parser("new", help="write a task file and a New row from a brief (/super-task)")
+    p.add_argument("--brief", required=True)
+    p.add_argument("--parent")
+    p.add_argument("--root", default=".")
+    p.add_argument("--yes", action="store_true")
+    p.add_argument("--today", default=today, help=argparse.SUPPRESS)
+    p.set_defaults(func=cmd_new)
+    return ap
+
+
 def main(argv: list[str] | None = None) -> int:
-    import sys
-    argv = sys.argv[1:] if argv is None else argv
-    print(__doc__.strip().splitlines()[2], file=sys.stderr)
-    return 64
+    args = build_parser().parse_args(argv)
+    return args.func(args)
 
 
 if __name__ == "__main__":

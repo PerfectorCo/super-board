@@ -138,5 +138,140 @@ class Core(unittest.TestCase):
             self.assertEqual((root / "DECISIONS.md").read_text(), "# Decisions\n\n- a\n- b\n")
 
 
+def run(*args, env=None):
+    """Run the CLI; return (exit code, parsed stdout JSON or raw text)."""
+    p = subprocess.run([sys.executable, str(CLI), *map(str, args)], capture_output=True, text=True, env=env)
+    try:
+        return p.returncode, json.loads(p.stdout)
+    except ValueError:
+        return p.returncode, p.stdout + p.stderr
+
+
+def row(id_, task, status="New", card="—", parent="—", pr="—", hash_="00000000", feature="Ungrouped"):
+    return ct.Row(id_, task, status, card, parent, pr, hash_, "2026-11-01", feature)
+
+
+def seed(root: Path, rows) -> None:
+    (root / "FEATURES.md").write_text(ct.render_ledger(ct.Ledger("# Features\n\n", list(rows), [], "\n")))
+
+
+class Project(unittest.TestCase):
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.root = Path(self._d.name) / "proj"
+        self.root.mkdir()
+        self.brief = Path(self._d.name) / "brief.md"
+        self.brief.write_text("# Export CSV\nbody\n")
+
+    def tearDown(self):
+        self._d.cleanup()
+
+
+class New(Project):
+    def new(self, *extra, yes=True):
+        args = ["new", "--brief", self.brief, "--root", self.root, "--today", "2026-12-02", *extra]
+        return run(*args, *(["--yes"] if yes else []))
+
+    def test_new_top_level(self):
+        rc, out = self.new()
+        self.assertEqual((rc, out["id"], out["path"]), (0, "T-0001", "tasks/T-0001-export-csv.md"), out)
+        self.assertEqual(out["status"], "ok")
+        self.assertTrue(self.brief.exists())  # copied, not moved
+        task = (self.root / out["path"]).read_text()
+        self.assertEqual(task, "---\nid: T-0001\nfeature: Ungrouped\ntype: feature\npriority: medium\n---\n# Export CSV\nbody\n")
+        features = (self.root / "FEATURES.md").read_text()
+        self.assertIn("| T-0001 | tasks/T-0001-export-csv.md | New | — | — | — | %s | 2026-12-02 |"
+                      % ct.file_hash(self.root / out["path"]), features)
+        self.assertTrue(features.startswith("# Features\n\n" + ct.BEGIN))
+        self.assertEqual((self.root / "DECISIONS.md").read_text(),
+                         "# Decisions\n\n- 2026-12-02 · T-0001 created from %s\n" % self.brief)
+
+    def test_new_child_inherits_feature(self):
+        seed(self.root, [row("T-0007", "tasks/checkout/T-0007-cart.md", "Done", "#412", feature="Checkout")])
+        rc, out = self.new("--parent", "T-0007")
+        self.assertEqual((rc, out["id"], out["feature"], out["parent"]), (0, "T-0007-1", "Checkout", "T-0007"), out)
+        self.assertEqual(out["path"], "tasks/checkout/T-0007-1-export-csv.md")
+        fm, _ = ct.front_matter((self.root / out["path"]).read_text())
+        self.assertEqual(list(fm.items()), [("id", "T-0007-1"), ("parent", "T-0007"), ("feature", "Checkout"),
+                                            ("type", "feature"), ("priority", "medium")])
+        led = ct.parse_ledger((self.root / "FEATURES.md").read_text())
+        child = [r for r in led.rows if r.id == "T-0007-1"][0]
+        self.assertEqual((child.feature, child.parent, child.status), ("Checkout", "T-0007", "New"))
+        self.assertIn("· parent T-0007", (self.root / "DECISIONS.md").read_text())
+
+    def test_new_brief_front_matter_wins(self):
+        self.brief.write_text("---\nfeature: Billing\ntype: bug\npriority: high\nowner: me\n---\n# Refund fails\nx\n")
+        rc, out = self.new()
+        self.assertEqual((rc, out["path"]), (0, "tasks/billing/T-0001-refund-fails.md"), out)
+        self.assertEqual((self.root / out["path"]).read_text(),
+                         "---\nid: T-0001\nfeature: Billing\ntype: bug\npriority: high\n---\n# Refund fails\nx\n")
+
+    def test_new_slug_from_file_name(self):
+        self.brief.write_text("no heading here\n")
+        rc, out = self.new()
+        self.assertEqual((rc, out["path"]), (0, "tasks/T-0001-brief.md"), out)
+
+    def test_new_second_child_increments(self):
+        seed(self.root, [row("T-0007", "tasks/checkout/T-0007-cart.md", "Done", "#412", feature="Checkout")])
+        rc1, a = self.new("--parent", "T-0007")
+        rc2, b = self.new("--parent", "T-0007")
+        self.assertEqual((rc1, rc2, a["id"], b["id"]), (0, 0, "T-0007-1", "T-0007-2"))
+        self.assertNotEqual(a["path"], b["path"])
+        self.assertTrue((self.root / a["path"]).exists() and (self.root / b["path"]).exists())
+
+    def test_new_unknown_parent(self):
+        rc, out = self.new("--parent", "T-0099")
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(out["status"], "error")
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), [])
+
+    def test_new_bad_parent_format(self):
+        rc, out = self.new("--parent", "7")
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(out["status"], "error")
+
+    def test_new_empty_brief(self):
+        self.brief.write_text("  \n")
+        rc, out = self.new()
+        self.assertEqual(rc, 2, out)
+        rc, out = run("new", "--brief", self.root / "nope.md", "--root", self.root, "--yes")
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), [])
+
+    def test_new_dry_run_writes_nothing(self):
+        rc, out = self.new(yes=False)
+        self.assertEqual((rc, out["status"], out["id"]), (0, "dry-run", "T-0001"), out)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), [])
+
+    def test_new_ids_see_task_files(self):
+        (self.root / "tasks/sub").mkdir(parents=True)
+        (self.root / "tasks/T-0005-x.md").write_text("# x\n")
+        (self.root / "tasks/sub/other.md").write_text("---\nid: T-0006\n---\n# y\n")
+        rc, out = self.new()
+        self.assertEqual((rc, out["id"]), (0, "T-0007"), out)
+
+    def test_new_never_overwrites(self):
+        (self.root / "tasks").mkdir()
+        seed(self.root, [row("T-0001", "tasks/elsewhere.md")])
+        target = self.root / "tasks/T-0002-export-csv.md"
+        target.write_text("mine\n")
+        # T-0002 is taken by the file-name prefix, so the next ID moves on; the file is untouched
+        rc, out = self.new()
+        self.assertEqual((rc, out["id"]), (0, "T-0003"), out)
+        self.assertEqual(target.read_text(), "mine\n")
+
+    def test_new_broken_markers_exit_2(self):
+        (self.root / "FEATURES.md").write_text(ct.BEGIN + "\n")
+        rc, out = self.new()
+        self.assertEqual(rc, 2, out)
+        self.assertFalse((self.root / "tasks").exists())
+
+    def test_bad_args_exit_64(self):
+        rc, _ = run("new", "--root", self.root)
+        self.assertEqual(rc, 64)
+        rc, _ = run("bogus")
+        self.assertEqual(rc, 64)
+
+
 if __name__ == "__main__":
     unittest.main()
