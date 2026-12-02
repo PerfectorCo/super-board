@@ -492,7 +492,9 @@ class SyncWrite(Project):
         self.assertEqual(rc, 0, out)
         led = ct.parse_ledger((self.root / "FEATURES.md").read_text())
         child = [r for r in led.rows if r.id == "T-0004-1"][0]
-        self.assertEqual((child.parent, child.card, child.status, child.task), ("T-0004", "#431", "Backlog", "tasks/x.md"))
+        # the link failed, so it stays pending and `list` offers it again
+        self.assertEqual((child.parent, child.card, child.status, child.task),
+                         ("T-0004 · link pending", "#431", "Backlog", "tasks/x.md"))
         self.assertEqual([r.status for r in led.rows if r.id == "T-0004"], ["Done"])
         self.assertIn("- 2026-12-02 · T-0004-1 (tasks/x.md) → reopened from T-0004, filed #431 (child of #412)"
                       " · parent link failed · file changed after Done\n", (self.root / "DECISIONS.md").read_text())
@@ -562,7 +564,7 @@ class Docs(unittest.TestCase):
     def test_clean_tree_exemption_exact(self):
         for f in ["skills/super-board/references/run.md", "skills/super-build/SKILL.md", "skills/super-qa/SKILL.md"]:
             text = (KIT / f).read_text()
-            self.assertIn("git status --porcelain -- . " + self.EXEMPT, text, f)
+            self.assertIn(" -- . " + self.EXEMPT, text, f)
         # nothing wider: no other path is exempted anywhere
         for f in ["skills/super-board/references/run.md", "skills/super-build/SKILL.md", "skills/super-qa/SKILL.md",
                   "skills/super-collect/SKILL.md"]:
@@ -573,6 +575,130 @@ class Docs(unittest.TestCase):
         s = (KIT / "skills/super-board/references/config-schema.json").read_text()
         self.assertIn('"tasks"', s)
         self.assertIn('"dir": "tasks"', s)
+
+
+class ReviewFixes(SyncWrite):
+    """Final-review findings: each test reproduces one."""
+
+    def put(self, rel, text="# A task\nbody\n"):
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        return ct.file_hash(p)
+
+    def ls(self, *extra):
+        rc, out = run("list", "--root", self.root, *extra)
+        self.assertEqual(rc, 0, out)
+        return out
+
+    # 1 — a child's sub-issue link that could not be made at filing is retried
+    def test_child_filed_without_link_is_pending_then_listed(self):
+        seed(self.root, [row("T-0001", "tasks/T-0001-p.md", "Backlog", "#10")])
+        res = self.results({"id": "T-0001-1", "path": "tasks/T-0001-1-c.md", "parent": "T-0001", "hash": "1",
+                            "verdict": "filed", "card": 11, "parent_link": None})
+        self.write(res)
+        led = ct.parse_ledger((self.root / "FEATURES.md").read_text())
+        child = [r for r in led.rows if r.id == "T-0001-1"][0]
+        self.assertEqual(child.parent, "T-0001 · link pending")
+        self.put("tasks/T-0001-p.md")
+        self.put("tasks/T-0001-1-c.md", "---\nid: T-0001-1\nparent: T-0001\n---\n# C\n")
+        out = self.ls()
+        self.assertEqual(out["links"], [{"id": "T-0001-1", "card": "#11", "parent": "T-0001", "parent_card": "#10"}])
+        self.write(self.results({"id": "T-0001-1", "verdict": "linked"}))
+        led = ct.parse_ledger((self.root / "FEATURES.md").read_text())
+        self.assertEqual([r.parent for r in led.rows if r.id == "T-0001-1"], ["T-0001"])
+        self.assertIn("T-0001-1 (tasks/T-0001-1-c.md) → linked as a sub-issue of #10", (self.root / "DECISIONS.md").read_text())
+        self.assertEqual(self.ls()["links"], [])
+
+    def test_link_ok_is_not_pending(self):
+        seed(self.root, [row("T-0001", "tasks/p.md", "Backlog", "#10")])
+        self.write(self.results({"id": "T-0001-1", "path": "tasks/c.md", "parent": "T-0001", "hash": "1",
+                                 "verdict": "filed", "card": 11, "parent_link": "ok"}))
+        led = ct.parse_ledger((self.root / "FEATURES.md").read_text())
+        self.assertEqual([r.parent for r in led.rows if r.id == "T-0001-1"], ["T-0001"])
+
+    def test_pending_parent_still_resolves(self):
+        # a pending marker never breaks parent lookups (new --parent, reopen origin, parent_card)
+        seed(self.root, [row("T-0001", "tasks/p.md", "Backlog", "#10"),
+                         row("T-0001-1", "tasks/c.md", "Building", "#11", parent="T-0001 · link pending")])
+        self.put("tasks/p.md"); self.put("tasks/c.md", "changed\n")
+        c = {x["id"]: x for x in self.ls()["candidates"]}
+        self.assertEqual((c["T-0001-1"]["parent"], c["T-0001-1"]["parent_card"]), ("T-0001", "#10"))
+
+    # 2 — a brief already inside tasks/ would be filed twice
+    def test_new_refuses_brief_inside_tasks(self):
+        self.put("tasks/export.md", "# Export\n")
+        rc, out = run("new", "--brief", self.root / "tasks/export.md", "--root", self.root, "--yes")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("already in tasks/", out["error"])
+        self.assertFalse((self.root / "FEATURES.md").exists())
+
+    # 3 — editing a Done /super-task child reopens that child, under its own card
+    def test_reopen_child_with_own_file(self):
+        seed(self.root, [row("T-0001", "tasks/T-0001-p.md", "Done", "#10"),
+                         row("T-0001-1", "tasks/T-0001-1-c.md", "Done", "#11", parent="T-0001")])
+        self.put("tasks/T-0001-p.md")
+        (self.root / "FEATURES.md").write_text((self.root / "FEATURES.md").read_text().replace(
+            "00000000", ct.file_hash(self.root / "tasks/T-0001-p.md"), 1))
+        self.put("tasks/T-0001-1-c.md", "---\nid: T-0001-1\nparent: T-0001\n---\n# C, edited\n")
+        c = self.ls()["candidates"]
+        self.assertEqual([(x["change"], x["id"], x["parent"], x["parent_card"]) for x in c],
+                         [("reopen", "T-0001-1-1", "T-0001-1", "#11")])
+
+    # 4 — a Missing row whose file returns leaves Missing once written
+    def test_missing_row_returns(self):
+        h = self.put("tasks/a.md")
+        seed(self.root, [row("T-0001", "tasks/a.md", "Missing", "#5", hash_=h)])
+        self.write(self.results({"id": "T-0001", "path": "tasks/a.md", "hash": h, "verdict": "commented", "card": "#5"}),
+                   "--board", self.board(item(5, "Building")))
+        led = ct.parse_ledger((self.root / "FEATURES.md").read_text())
+        self.assertEqual(led.rows[0].status, "Building")
+        out = self.ls()
+        self.assertEqual((out["candidates"], out["unchanged"]), ([], 1))
+
+    # 5 — renaming a file with id: never hands its row to a new file at the old path
+    def test_rename_then_new_file_at_old_path(self):
+        h = self.put("tasks/renamed.md", "---\nid: T-0001\n---\n# A\n")
+        seed(self.root, [row("T-0001", "tasks/T-0001-a.md", "Backlog", "#5", hash_=h)])
+        self.put("tasks/T-0001-a.md", "# brand new\n")
+        out = self.ls()
+        self.assertEqual([(x["id"], x["path"], x["change"], x["card"]) for x in out["candidates"]],
+                         [("T-0002", "tasks/T-0001-a.md", "new", None)])
+        self.assertEqual(out["moved"], [{"id": "T-0001", "from": "tasks/T-0001-a.md", "to": "tasks/renamed.md"}])
+        self.write(self.results({"id": "T-0001", "path": "tasks/renamed.md", "verdict": "moved"}))
+        led = ct.parse_ledger((self.root / "FEATURES.md").read_text())
+        self.assertEqual(led.rows[0].task, "tasks/renamed.md")
+        self.assertIn("T-0001 → moved to tasks/renamed.md", (self.root / "DECISIONS.md").read_text())
+        self.assertEqual(self.ls()["moved"], [])
+
+    # 8 — an unreadable row keeps its ID and its file out of a second filing
+    def test_bad_row_blocks_refiling(self):
+        self.put("tasks/a.md")
+        (self.root / "FEATURES.md").write_text("# Features\n\n" + ct.BEGIN + "\n## Ungrouped\n\n" + HEADER
+            + "| T-0001 | tasks/a.md | Backlog | #5 | — | — | 0 |\n" + ct.END + "\n")
+        out = self.ls()
+        self.assertEqual(out["candidates"], [])
+        self.assertEqual(out["bad"], ["| T-0001 | tasks/a.md | Backlog | #5 | — | — | 0 |"])
+        rc, new = run("new", "--brief", self.brief, "--root", self.root)
+        self.assertEqual(new["id"], "T-0002")
+
+    # 9 — collect.tasks.dir is honoured by new as well as list
+    def test_new_and_list_honour_dir(self):
+        rc, out = run("new", "--brief", self.brief, "--root", self.root, "--dir", "todo", "--yes")
+        self.assertEqual((rc, out["path"]), (0, "todo/T-0001-export-csv.md"), out)
+        self.assertEqual([x["id"] for x in self.ls("--dir", "todo")["candidates"]], ["T-0001"])
+
+
+class ReviewDocs(unittest.TestCase):
+    def test_qa_clean_check_keeps_untracked_ok(self):
+        s = (KIT / "skills/super-qa/SKILL.md").read_text()
+        self.assertIn("git status --porcelain --untracked-files=no -- . ':!FEATURES.md' ':!DECISIONS.md'", s)
+
+    def test_skill_documents_links_and_dir(self):
+        s = (KIT / "skills/super-collect/SKILL.md").read_text()
+        for needle in ["--link", "links", "moved", "--dir", "parents before children", '"verdict": "linked"']:
+            self.assertIn(needle, s)
+        self.assertIn("--dir", (KIT / "skills/super-task/SKILL.md").read_text())
 
 
 if __name__ == "__main__":

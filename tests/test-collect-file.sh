@@ -297,5 +297,25 @@ OUT=$(STUB_HITS='[{"number":301,"state":"OPEN","body":"task|T-0001-1"}]' run --t
 is  "changed task comments on its open card" "301" "$OUT"
 lacks "no sub-issue link on a duplicate comment" "$(cat "$GH_LOG")" "sub_issues"
 
+echo "── review fixes: halt during the parent link, --link retry, portable awk"
+RC=0
+OUT=$(STUB_PAUSE_AFTER="api rate_limit" run --type feature --source tasks --title "Child" --body-file "$WORK/fix.md" --fingerprint "task|T-0001-2" --parent 300 --yes) || RC=$?
+is  "a halt during the link stops the run" 79 "$RC"
+is  "a halt during the link still prints the issue" "412" "$OUT"
+lacks "no sub-issue write after the halt" "$(cat "$GH_LOG")" "sub_issues"
+rm -f "$SB_GITHUB_HALT_FILE"
+is  "--link dry-run plans the link" "would-link|#412|#300" "$(run --link 412 --parent 300)"
+lacks "--link dry-run writes nothing" "$(cat "$GH_LOG")" "sub_issues"
+OUT=$(run --link 412 --parent 300 --yes)
+is  "--link prints the child" "412" "$OUT"
+has "--link links the child under the parent" "$(cat "$GH_LOG")" "issues/300/sub_issues"
+lacks "--link files nothing" "$(cat "$GH_LOG")" "issue create"
+is  "--link needs --parent" 64 "$(run --link 412 --yes >/dev/null; echo $?)"
+is  "--link takes digits" 64 "$(run --link x1 --parent 300 >/dev/null; echo $?)"
+RC=0; STUB_SUBISSUE_FAIL=1 run --link 412 --parent 300 --yes >/dev/null || RC=$?
+is  "--link failure exits 70" 70 "$RC"
+has "--link failure is reported" "$(cat "$WORK/err")" "parent link failed #300"
+lacks "awk has no interval expression (mawk-safe)" "$(grep -F '/^#{1,3}' "$SCRIPT")" "{1,3}"
+
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

@@ -96,9 +96,12 @@ Only `collect_tasks.py` writes them.
 
 A run, in order:
 
-1. `python3 $S/collect_tasks.py list --root .` → `candidates` (each with `id`, `change`,
-   `fingerprint`, `hash`, `card`, `parent`, `parent_card`), `unchanged`, `missing`. A settled
-   row whose file hash is unchanged is skipped without opening the file; `New` rows are retried.
+1. `python3 $S/collect_tasks.py list --root . --dir <collect.tasks.dir>` → `candidates` (each
+   with `id`, `change`, `fingerprint`, `hash`, `card`, `parent`, `parent_card`), `unchanged`,
+   `missing`, `moved` (a file with `id:` at a new path), `links` (children whose sub-issue link is
+   still pending and whose parent now has a card) and `bad` (FEATURES.md rows it cannot read:
+   their files are held back until the row is fixed; report them). A settled row whose file hash
+   is unchanged is skipped; `New` rows are retried.
 2. Each candidate goes to the verifier (see "For tasks" under Verify).
 3. File it with `super-collect-file.sh --source tasks --fingerprint task|<id>`, by `change`:
    - `new` → a new card; add `--parent <parent_card digits>` when `parent_card` is set.
@@ -108,13 +111,20 @@ A run, in order:
      ID of the original task; file it as a new card with `--parent <parent_card digits>`.
    The body is the task text filled into writing-standard § 3 (Problem · Context · Fix ·
    Acceptance Criteria · Risk), with the original text kept under Context; a file that already
-   has the sections is filed as written. A child whose parent has no card yet is filed without
-   `--parent`; the link is made on the run that files the parent. A failed link prints
-   `parent link failed #n`: record `parent_link: "failed"`, the body still names the parent.
+   has the sections is filed as written. File parents before children: when a parent is filed
+   in this run, pass its new number as `--parent` to its children in the same run. A child
+   whose parent still has no card is filed without `--parent` (`parent_link: null`); a failed
+   link prints `parent link failed #n` (`parent_link: "failed"`; the body still names the
+   parent; exit 79 is a halt and stops the run). Either way the row's Parent cell reads
+   `T-… · link pending` until the link is made.
+   For each `links` item: `super-collect-file.sh --config <cfg> --link <card digits> --parent
+   <parent_card digits> --yes` (exit 0 → `{"id", "verdict": "linked"}`; 70 → leave it pending).
 4. Write the results as one JSON array, one item per candidate (`id`, `path`, `feature`,
    `parent`, `hash`, `type`, `change`, `verdict` = `filed | needs-triage | duplicate | dropped |
-   failed | commented`, `card`, `dup_of`, `reason`, `parent_link`) plus `{"id", "verdict":
-   "missing"}` for each `missing` ID. Then `python3 $S/collect_tasks.py write --results <r.json>
+   failed | commented`, `card`, `dup_of`, `reason`, `parent_link` = `ok | failed | null`) plus
+   `{"id", "verdict": "missing"}` for each `missing` ID, `{"id", "path": <to>, "verdict":
+   "moved"}` for each `moved` item and `{"id", "verdict": "linked"}` for each link made. Then
+   `python3 $S/collect_tasks.py write --results <r.json>
    --board <snapshot.json> --root .` prints the new block and the DECISIONS.md lines (dry run);
    on confirm add `--yes`. The board column wins: Status, Card and PR come from the board
    snapshot this run already took (`collect_tasks.py sync` shows the changes alone) — no extra
@@ -268,7 +278,10 @@ $S/super-collect-file.sh --config <cfg> --adopt <n> --type <t> [--yes]
   `prs|<boundary>|<cause>`, architecture `arch|<module>|<problem>`, custom `custom|<name>|<key>`, tasks `task|<id>`.
 - **`--parent <n>`** (tasks): after a new filing, link the issue as a sub-issue of #n and add
   `- Child of #n` to the body's Context. A failed link prints `parent link failed #n` and the
-  exit stays 0. Not used on a duplicate comment or with `--adopt`.
+  exit stays 0; a halt during the link exits 79 (issue number still printed). Not used on a
+  duplicate comment or with `--adopt`.
+- **`--link <child> --parent <n>`**: only the sub-issue link, for a child filed before its parent
+  had a card. Dry-run prints `would-link|#child|#n`; `--yes` prints the child, exit 70 on failure.
 - **Dedupe** uses complete guarded paginated issue history, exact-fingerprint, repo-wide, any label: an open hit gets a "Seen again" comment; a
   closed-only hit is a **recurrence**, filed again naming the closed issue.
 - **Column** is the board's holding column (`Backlog`, else `Todo`/`To do`/`Triage`/`Inbox`); none

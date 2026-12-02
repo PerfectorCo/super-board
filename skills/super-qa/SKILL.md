@@ -291,7 +291,7 @@ Report once: `🐛 Super QA starting — N iterations`.
 **2a. Pre-flight**
 - `next_n = max(existing iteration-*.md numbers in docs/super-qa/iter/) + 1`. If none exist, start at 1.
 - Confirm working tree is clean (`git status` has no staged/unstaged tracked
-  changes — untracked files are OK; check with `git status --porcelain -- . ':!FEATURES.md' ':!DECISIONS.md'`,
+  changes — untracked files are OK; check with `git status --porcelain --untracked-files=no -- . ':!FEATURES.md' ':!DECISIONS.md'`,
   which leaves out super-collect's task ledger, uncommitted on purpose). If dirty → halt and notify.
 - Verify `docs/super-qa/queue.md` exists. If not, refuse to dispatch
   and report — the queue is hand-seeded once via this skill's setup

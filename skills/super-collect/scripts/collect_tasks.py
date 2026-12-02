@@ -175,6 +175,22 @@ def append_decisions(root: Path, lines: list[str]) -> None:
 # ── project helpers ─────────────────────────────────────────────────────────
 
 IGNORED_NAMES = {"readme.md"}
+PENDING = " · link pending"   # Parent cell suffix: the child's sub-issue link is still to be made
+
+
+def parent_id(r: Row) -> str:
+    """The parent task ID of a row, without the link-pending marker ("—" when none)."""
+    return r.parent[: -len(PENDING)] if r.parent.endswith(PENDING) else r.parent
+
+
+def bad_ids(led: Ledger) -> set[str]:
+    ids = set()
+    for _, raw in led.bad:
+        cells = _cells(raw) or []
+        if cells and ID_RE.match(cells[0]):
+            ids.add(cells[0])
+    return ids
+
 FILE_ID_RE = re.compile(r"^(T-\d{4,}(?:-\d+)*)-")
 
 
@@ -206,16 +222,8 @@ def task_files(tasks_dir: Path) -> list[Path]:
     return out
 
 
-def file_id(path: Path) -> str | None:
-    fm, _ = front_matter(path.read_text(errors="replace"))
-    if ID_RE.match(fm.get("id", "")):
-        return fm["id"]
-    m = FILE_ID_RE.match(path.name)
-    return m.group(1) if m else None
-
-
 def known_ids(led: Ledger, tasks_dir: Path) -> set[str]:
-    ids = {r.id for r in led.rows}
+    ids = {r.id for r in led.rows} | bad_ids(led)
     for p in task_files(tasks_dir):
         fm, _ = front_matter(p.read_text(errors="replace"))
         for cand in (fm.get("id", ""), (FILE_ID_RE.match(p.name) or [None, ""])[1]):
@@ -262,7 +270,10 @@ def cmd_new(args) -> int:
             return fail(f"parent must look like T-0007 or T-0007-1: {parent}")
         if parent not in by_id:
             return fail(f"parent {parent} is not in FEATURES.md")
-    tasks_dir = root / "tasks"
+    tasks_dir = root / args.dir
+    if brief.resolve() in {p.resolve() for p in task_files(tasks_dir)}:
+        return fail(f"{args.brief} is already in {args.dir}/: /super-collect tasks files it as it is "
+                    "(move it out first to make a copy with an ID)")
     ids = known_ids(led, tasks_dir)
     task_id = next_child_id(parent, ids) if parent else next_top_id(ids)
 
@@ -307,10 +318,11 @@ def _cell(v: str) -> str | None:
 
 
 def root_of(r: Row, by_id: dict[str, Row]) -> Row:
+    """The original row of a reopen chain: walk up parents while they share this row's file."""
     seen = set()
-    while r.parent != NONE and r.parent in by_id and r.id not in seen:
+    while parent_id(r) in by_id and by_id[parent_id(r)].task == r.task and r.id not in seen:
         seen.add(r.id)
-        r = by_id[r.parent]
+        r = by_id[parent_id(r)]
     return r
 
 
@@ -327,18 +339,26 @@ def cmd_list(args) -> int:
     by_id = {r.id: r for r in led.rows}
     ids = known_ids(led, tasks_dir)
     matched: set[str] = set()
-    candidates, unchanged = [], 0
-
+    candidates, unchanged, moved = [], 0, []
+    bad_cells = [c for _, raw in led.bad for c in (_cells(raw) or [])]
+    files = []
     for path in task_files(tasks_dir):
-        rel = path.relative_to(root).as_posix()
-        text = path.read_text(errors="replace")
-        fm, body = front_matter(text)
+        fm, body = front_matter(path.read_text(errors="replace"))
         fid = fm.get("id") if ID_RE.match(fm.get("id", "")) else None
+        files.append((path, path.relative_to(root).as_posix(), fm, body, fid))
+    claimed = {fid: rel for _, rel, _, _, fid in files if fid}  # IDs a file names in its front matter
+
+    for path, rel, fm, body, fid in files:
+        if rel in bad_cells:  # its row is unreadable: fix the row, never file it again
+            continue
         base = by_id.get(fid) if fid else None
         paths = {rel} | ({base.task} if base else set())
-        group = [r for r in led.rows if r.task in paths or r.id == fid]
+        group = [r for r in led.rows
+                 if r.id == fid or (r.task in paths and claimed.get(r.id, rel) == rel)]
         row = max(group, key=lambda r: id_key(r.id)) if group else None
         matched.update(r.id for r in group)
+        if base and base.task != rel:
+            moved.append({"id": base.id, "from": base.task, "to": rel})
         h = file_hash(path)
 
         parent = fm.get("parent") if ID_RE.match(fm.get("parent", "")) else None
@@ -349,7 +369,7 @@ def cmd_list(args) -> int:
             change = "new"
         else:
             task_id = row.id
-            parent = parent or _cell(row.parent)
+            parent = parent or _cell(parent_id(row))
             card = _cell(row.card)
             if row.status == "Missing":
                 change = "changed" if card else "new"
@@ -381,7 +401,12 @@ def cmd_list(args) -> int:
 
     missing = [r.id for r in led.rows
                if r.id not in matched and r.status != "Missing" and not (root / r.task).exists()]
-    emit({"status": "read", "candidates": candidates, "unchanged": unchanged, "missing": missing})
+    links = [{"id": r.id, "card": r.card, "parent": parent_id(r), "parent_card": by_id[parent_id(r)].card}
+             for r in led.rows
+             if r.parent.endswith(PENDING) and r.card != NONE
+             and parent_id(r) in by_id and by_id[parent_id(r)].card != NONE]
+    emit({"status": "read", "candidates": candidates, "unchanged": unchanged, "missing": missing,
+          "moved": moved, "links": links, "bad": [raw for _, raw in led.bad]})
     return 0
 
 
@@ -477,6 +502,20 @@ def cmd_write(args) -> int:
             continue
         verdict = res.get("verdict")
         r = by_id.get(task_id)
+        if verdict == "moved":
+            if r and res.get("path") and r.task != res["path"]:
+                old = r.task
+                for x in led.rows:
+                    if x.task == old:
+                        x.task, x.updated = res["path"], today
+                lines.append(f"{today} · {task_id} → moved to {res['path']}")
+            continue
+        if verdict == "linked":
+            if r and r.parent.endswith(PENDING):
+                r.parent, r.updated = parent_id(r), today
+                pc = by_id[r.parent].card if r.parent in by_id else "?"
+                lines.append(f"{today} · {task_id} ({r.task}) → linked as a sub-issue of {pc}")
+            continue
         if verdict == "missing":
             if r and r.status != "Missing":
                 r.status, r.updated = "Missing", today
@@ -492,7 +531,9 @@ def cmd_write(args) -> int:
         r.task = res.get("path") or r.task
         r.hash = str(res.get("hash") or r.hash)
         r.feature = res.get("feature") or r.feature
-        r.parent = res.get("parent") or r.parent
+        if res.get("parent"):
+            r.parent = res["parent"] + (PENDING if r.parent.endswith(PENDING) else "")
+        was_missing = r.status == "Missing"
         r.updated = today
         touched.add(task_id)
 
@@ -505,12 +546,14 @@ def cmd_write(args) -> int:
             r.status = board_status(it) if it else "Backlog"
             if verdict == "needs-triage" and not r.status.endswith(" · triage"):
                 r.status += " · triage"
-            parent = by_id.get(r.parent)
+            parent = by_id.get(parent_id(r))
+            if parent_id(r) != NONE:  # a child: its link is pending until the filer reports ok
+                r.parent = parent_id(r) + ("" if res.get("parent_link") == "ok" else PENDING)
             reopen = res.get("change") == "reopen" or (
                 is_new and parent is not None and parent.task == r.task)
             if reopen:
                 pc = parent.card if parent and parent.card != NONE else "?"
-                line = f"reopened from {r.parent}, filed #{n} (child of {pc})"
+                line = f"reopened from {parent_id(r)}, filed #{n} (child of {pc})"
             elif verdict == "needs-triage":
                 line = f"needs-triage #{n}"
             else:
@@ -525,6 +568,9 @@ def cmd_write(args) -> int:
             r.status, line = "Dropped", "dropped"
         elif verdict == "commented":
             line = f"file changed, commented on {r.card if r.card != NONE else '#' + str(n)}"
+            if was_missing:  # the file is back: the board column, not Missing
+                it = idx.get(_num(r.card))
+                r.status = board_status(it) if it else ("Off board" if board is not None else "Backlog")
         else:  # failed, or filed without a card number
             r.status, line = "New", "filing failed"
         lines.append(head + line + (f" · {reason}" if reason else ""))
@@ -566,6 +612,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--brief", required=True)
     p.add_argument("--parent")
     p.add_argument("--root", default=".")
+    p.add_argument("--dir", default="tasks")
     p.add_argument("--yes", action="store_true")
     p.add_argument("--today", default=today, help=argparse.SUPPRESS)
     p.set_defaults(func=cmd_new)

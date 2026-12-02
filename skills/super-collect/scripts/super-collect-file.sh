@@ -17,7 +17,8 @@
 #      github `github|<issue#>`, prs `prs|<boundary>|<cause>`,
 #      architecture `arch|<module>|<problem>`, tasks `task|<task-id>`.
 #   5. `--parent N` (tasks): after a new filing, link it as a sub-issue of #N and name
-#      the parent in the body's Context. A failed link is reported, never fatal.
+#      the parent in the body's Context. A failed link is reported, never fatal;
+#      a halt (79) still stops the run. `--link C --parent N` retries a pending link.
 #
 # Usage:
 #   super-collect-file.sh --config <cfg.json> --type bug|feature|refactor|fix \
@@ -25,9 +26,10 @@
 #     --fingerprint "<stable key>" [--priority high|medium|low] [--area <a>] \
 #     [--label <l>]... [--parent <issue#>] [--yes]   # e.g. --label needs-triage --label ux
 #   super-collect-file.sh --config <cfg.json> --adopt <issue#> --type bug|feature|refactor [--yes]
+#   super-collect-file.sh --config <cfg.json> --link <child#> --parent <issue#> [--yes]
 #
-# Stdout: dry-run → one `would-file|duplicate|recurrence|would-adopt` plan line;
-#         --yes   → the issue number (new, existing on a dedupe hit, or adopted).
+# Stdout: dry-run → one `would-file|duplicate|recurrence|would-adopt|would-link` plan line;
+#         --yes   → the issue number (new, existing on a dedupe hit, adopted, or linked child).
 # Exits:  0 ok · 64 bad args · 65 no holding column · 66 unreadable/weak body
 #         70 gh failure · 71 filed but not placed (number still on stdout)
 #         79 repository paused (existing issue number still on stdout after discovery)
@@ -35,7 +37,7 @@ set -uo pipefail
 
 ORIGINAL_ARGS=("$@")
 CONFIG=""; TYPE=""; SOURCE=""; TITLE=""; BODY_FILE=""; FP=""
-PRIORITY="medium"; AREA=""; ADOPT=""; PARENT=""; YES=0; EXTRA_LABELS=()
+PRIORITY="medium"; AREA=""; ADOPT=""; PARENT=""; LINK=""; YES=0; EXTRA_LABELS=()
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -50,6 +52,7 @@ while [ $# -gt 0 ]; do
     --adopt)       ADOPT="$2"; shift 2 ;;
     --label)       EXTRA_LABELS+=("$2"); shift 2 ;;
     --parent)      PARENT="$2"; shift 2 ;;
+    --link)        LINK="$2"; shift 2 ;;
     --yes)         YES=1; shift ;;
     *) echo "unknown arg: $1" >&2; exit 64 ;;
   esac
@@ -58,11 +61,18 @@ done
 die() { echo "$1" >&2; exit "$2"; }
 
 [ -n "$CONFIG" ] && [ -r "$CONFIG" ] || die "config not found: ${CONFIG:-<unset>}" 66
+if [ -n "$LINK" ]; then
+  case "$LINK" in *[!0-9]*) die "--link takes an issue number (got: $LINK)" 64 ;; esac
+  [ -n "$PARENT" ] || die "--link needs --parent <issue#>" 64
+  TYPE=feature   # unused on this path; keeps the shared checks below happy
+fi
 case "$TYPE" in bug|feature|refactor|fix) ;; *) die "--type must be bug|feature|refactor|fix (got: ${TYPE:-<unset>})" 64 ;; esac
 case "$PRIORITY" in high|medium|low) ;; *) die "--priority must be high|medium|low (got: $PRIORITY)" 64 ;; esac
 [ -z "$PARENT" ] || case "$PARENT" in *[!0-9]*) die "--parent takes an issue number (got: $PARENT)" 64 ;; esac
 
-if [ -z "$ADOPT" ]; then
+if [ -n "$LINK" ]; then
+  :
+elif [ -z "$ADOPT" ]; then
   case "$SOURCE" in
     sentry) FP_PREFIX="err|sentry|" ;; posthog) FP_PREFIX="posthog|" ;; github) FP_PREFIX="github|" ;;
     prs) FP_PREFIX="prs|" ;; architecture) FP_PREFIX="arch|" ;;
@@ -117,6 +127,29 @@ state() { python3 "$STATE" --repo "$REPO_NAME" --action "$1" --fingerprint "${FP
 DIGEST=""
 if [ -n "$BODY_FILE" ]; then
   DIGEST=$(python3 -c 'import hashlib,sys; print(hashlib.sha256((sys.argv[1]+"\0").encode()+open(sys.argv[2],"rb").read()).hexdigest())' "$SOURCE" "$BODY_FILE") || exit 70
+fi
+
+# --- parent link -------------------------------------------------------------
+# Best effort after a new filing (the body already names the parent); the whole job
+# for --link. Returns 79 on a halt, 1 on any other failure.
+link_parent() { # $1 = child issue number
+  local sub_id
+  # shellcheck source=/dev/null
+  . "$BIN/super-board-gh-guard.sh" || return 1
+  sb_gh_guard_check 200 || return $?
+  python3 "$GITHUB_READ" --check || return $?
+  sub_id=$(gh api "repos/${REPO_NAME}/issues/$1" --jq .id 2>/dev/null) || return 1
+  case "$sub_id" in ''|*[!0-9]*) return 1 ;; esac
+  python3 "$GITHUB_READ" --check || return $?
+  gh api -X POST "repos/${REPO_NAME}/issues/${PARENT}/sub_issues" -F "sub_issue_id=${sub_id}" >/dev/null 2>&1 || return 1
+}
+
+if [ -n "$LINK" ]; then
+  if [ "$YES" -ne 1 ]; then echo "would-link|#${LINK}|#${PARENT}"; exit 0; fi
+  LRC=0; ( link_parent "$LINK" ) || LRC=$?
+  [ "$LRC" -ne 79 ] || { echo "$LINK"; exit 79; }
+  [ "$LRC" -eq 0 ] || die "parent link failed #${PARENT}" 70
+  echo "$LINK"; exit 0
 fi
 
 # --- body sections ----------------------------------------------------------
@@ -243,7 +276,7 @@ trap 'rm -f "$BODY_TMP"' EXIT
   if [ -n "$PARENT" ]; then
     # `- Child of #N` as the last line of Context; no Context section → at the end.
     awk -v line="- Child of #${PARENT}" '
-      /^#{1,3}[[:space:]]+/ { if (on && !done) { print line; print ""; done = 1 }
+      /^##?#?[[:space:]]+/ { if (on && !done) { print line; print ""; done = 1 }
                               on = (tolower($0) ~ /^#+[[:space:]]+context[[:space:]]*$/) }
       { print }
       END { if (!done) { print ""; print line } }' "$BODY_FILE"
@@ -283,20 +316,10 @@ fi
 tag "$N" "source:collect" "collect:${SOURCE}" ${EXTRA_LABELS[@]+"${EXTRA_LABELS[@]}"} || { RC=$?; echo "$N"; exit "$RC"; }
 if [ "$RC" -eq 0 ]; then state success "$N" || exit $?; fi
 
-# --- parent link (tasks) ----------------------------------------------------
-# Best effort: the body already names the parent; a failed link is reported.
-link_parent() {
-  local sub_id
-  # shellcheck source=/dev/null
-  . "$BIN/super-board-gh-guard.sh" && sb_gh_guard_check 200 || return 1
-  python3 "$GITHUB_READ" --check || return 1
-  sub_id=$(gh api "repos/${REPO_NAME}/issues/${N}" --jq .id 2>/dev/null) || return 1
-  case "$sub_id" in ''|*[!0-9]*) return 1 ;; esac
-  python3 "$GITHUB_READ" --check || return 1
-  gh api -X POST "repos/${REPO_NAME}/issues/${PARENT}/sub_issues" -F "sub_issue_id=${sub_id}" >/dev/null 2>&1
-}
 if [ -n "$PARENT" ]; then
-  ( link_parent ) || echo "parent link failed #${PARENT}" >&2
+  LRC=0; ( link_parent "$N" ) || LRC=$?
+  [ "$LRC" -ne 79 ] || { echo "$N"; exit 79; }
+  [ "$LRC" -eq 0 ] || echo "parent link failed #${PARENT}" >&2
 fi
 echo "$N"
 exit "$RC"

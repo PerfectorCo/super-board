@@ -20,14 +20,17 @@ T=.claude/skills/super-collect/scripts/collect_tasks.py
 ## Steps
 
 1. **Plan (dry run).** `python3 $T new --brief <brief.md> [--parent <parent-id>] --root .`
+   (add `--dir <collect.tasks.dir>` when the super-board config sets one; default `tasks`)
    prints `{"status": "dry-run", "id", "path", "feature", "parent"}` and writes nothing.
    Exit 2 prints `{"status": "error", "error": …}`: show the error as-is and stop. That covers a
    missing, unreadable or empty brief, a parent that is not `T-<nnnn>[-k…]`, a parent not in
-   FEATURES.md, a broken FEATURES.md marker block, and a target file that already exists.
+   FEATURES.md, a broken FEATURES.md marker block, a target file that already exists, and a
+   brief that is already a task file in `tasks/` (super-collect files that one as it is).
 2. **Show** the ID, the path and the feature, and ask to go on.
 3. **Write.** On confirm, rerun the same command with `--yes`. It:
    - writes `tasks/[<feature>/]T-<id>-<slug>.md` — front matter `id`, `parent`, `feature`, `type`,
-     `priority`, then the brief's text unchanged (never overwrites a file);
+     `priority` (the brief's own front matter supplies `feature`, `type`, `priority`; its other
+     keys are dropped), then the brief's body unchanged (never overwrites a file);
    - adds a `New` row under the feature in FEATURES.md (text outside the markers is kept);
    - appends `<date> · <id> created from <brief> · parent <id>` to DECISIONS.md.
    The brief is copied, not moved.
