@@ -31,7 +31,15 @@
 
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Follow symlinks so a global link (e.g. ~/.local/bin/super-board-install -> install.sh)
+# still finds the pack. Plain loop: stock macOS readlink has no -f.
+SELF="${BASH_SOURCE[0]}"
+while [ -L "$SELF" ]; do
+  LINK_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+  SELF="$(readlink "$SELF")"
+  case "$SELF" in /*) ;; *) SELF="$LINK_DIR/$SELF" ;; esac
+done
+REPO_ROOT="$(cd "$(dirname "$SELF")" && pwd)"
 HOOKS=1
 PROTECT=0
 TARGET=""

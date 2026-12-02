@@ -48,6 +48,27 @@ Or as a Claude Code plugin:
 /plugin install super-board@super-board
 ```
 
+Or from a local copy of this repo, for example to try your own changes before they are released:
+
+```bash
+git clone https://github.com/EricTechPro/super-board.git
+cd super-board
+./install.sh /path/to/your-project
+```
+
+`install.sh` takes the same `--no-hooks`, `--protect-main` and `--hosts` flags as the one-liner.
+It does not fetch the helper skills (Matt Pocock's skills, `security-audit`); `/super-board onboard` adds them.
+Pull and re-run `./install.sh` to upgrade.
+
+To run it from any folder, link it onto your `PATH` once (from the repo folder):
+
+```bash
+ln -sf "$PWD/install.sh" ~/.local/bin/super-board-install   # any folder on your PATH works
+cd /path/to/your-project && super-board-install             # installs into the current folder
+```
+
+The link points at your clone, so `git pull` updates the command too.
+
 > [!NOTE]
 > The plugin ships the skills only. Run `/super-board:super-board onboard` and its 🔍 Checks step adds the guard hooks, scripts and workflows. Needs Claude Code, `gh`, `jq`, bash 3.2+ and Python 3.9+; the installer checks.
 

@@ -416,4 +416,13 @@ doc = re.search(r"```json\n(.*?)```", open(sys.argv[1]).read(), re.S).group(1)
 sys.exit(0 if json.loads(doc) == json.load(open(sys.argv[2])) else 1)
 PY
 
-echo "PASS: test-install.sh (24 scenarios)"
+# 10 — run through a global symlink (relative link inside a linked dir): the pack is
+#      found from the real install.sh, not from the link's folder.
+T=$(mktemp -d); BIN=$(mktemp -d)
+ln -s "$(cd .. && pwd)/install.sh" "$BIN/real-link"
+ln -s real-link "$BIN/super-board-install"
+OUT=$(cd "$T" && "$BIN/super-board-install" --no-hooks 2>&1) || fail "symlinked install failed: $OUT"
+[ -f "$T/.claude/skills/super-board/SKILL.md" ] || fail "symlinked install: super-board skill missing"
+rm -rf "$T" "$BIN"
+
+echo "PASS: test-install.sh (25 scenarios)"
