@@ -296,6 +296,95 @@ def cmd_new(args) -> int:
     return 0
 
 
+# ── list ────────────────────────────────────────────────────────────────────
+
+def settled(r: Row) -> bool:
+    return r.card != NONE or r.status.startswith(("Dropped", "Duplicate"))
+
+
+def _cell(v: str) -> str | None:
+    return None if v in ("", NONE) else v
+
+
+def root_of(r: Row, by_id: dict[str, Row]) -> Row:
+    seen = set()
+    while r.parent != NONE and r.parent in by_id and r.id not in seen:
+        seen.add(r.id)
+        r = by_id[r.parent]
+    return r
+
+
+def cmd_list(args) -> int:
+    root = Path(args.root)
+    tasks_dir = root / args.dir
+    if not tasks_dir.is_dir():
+        emit({"status": "empty"})
+        return 0
+    try:
+        led = load_ledger(root)
+    except LedgerError as e:
+        return fail(str(e))
+    by_id = {r.id: r for r in led.rows}
+    ids = known_ids(led, tasks_dir)
+    matched: set[str] = set()
+    candidates, unchanged = [], 0
+
+    for path in task_files(tasks_dir):
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text(errors="replace")
+        fm, body = front_matter(text)
+        fid = fm.get("id") if ID_RE.match(fm.get("id", "")) else None
+        base = by_id.get(fid) if fid else None
+        paths = {rel} | ({base.task} if base else set())
+        group = [r for r in led.rows if r.task in paths or r.id == fid]
+        row = max(group, key=lambda r: id_key(r.id)) if group else None
+        matched.update(r.id for r in group)
+        h = file_hash(path)
+
+        parent = fm.get("parent") if ID_RE.match(fm.get("parent", "")) else None
+        card = None
+        if row is None:
+            task_id = fid or next_top_id(ids)
+            ids.add(task_id)
+            change = "new"
+        else:
+            task_id = row.id
+            parent = parent or _cell(row.parent)
+            card = _cell(row.card)
+            if row.status == "Missing":
+                change = "changed" if card else "new"
+            elif row.status == "New":
+                change = "new"
+            elif h == row.hash and settled(row):
+                unchanged += 1
+                continue
+            elif not card:
+                change = "new"
+            elif row.status.startswith(("Done", "Off board")):
+                origin = root_of(row, by_id)
+                task_id = next_child_id(origin.id, ids)
+                ids.add(task_id)
+                parent, card, change = origin.id, None, "reopen"
+            else:
+                change = "changed"
+
+        sub = path.relative_to(tasks_dir).parts
+        feature = (fm.get("feature") or (row.feature if row else "")
+                   or (sub[0] if len(sub) > 1 else "") or UNGROUPED)
+        parent_card = _cell(by_id[parent].card) if parent in by_id else None
+        candidates.append({
+            "id": task_id, "path": rel, "title": title_of(body, path.stem), "feature": feature,
+            "type": fm.get("type") or "feature", "priority": fm.get("priority") or "medium",
+            "parent": parent, "parent_card": parent_card, "fingerprint": f"task|{task_id}",
+            "hash": h, "change": change, "card": card,
+        })
+
+    missing = [r.id for r in led.rows
+               if r.id not in matched and r.status != "Missing" and not (root / r.task).exists()]
+    emit({"status": "read", "candidates": candidates, "unchanged": unchanged, "missing": missing})
+    return 0
+
+
 # ── CLI ─────────────────────────────────────────────────────────────────────
 
 class _Parser(argparse.ArgumentParser):
@@ -318,6 +407,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true")
     p.add_argument("--today", default=today, help=argparse.SUPPRESS)
     p.set_defaults(func=cmd_new)
+
+    p = sub.add_parser("list", help="candidates: new / changed / reopen task files, and missing rows")
+    p.add_argument("--root", default=".")
+    p.add_argument("--dir", default="tasks")
+    p.set_defaults(func=cmd_list)
     return ap
 
 

@@ -273,5 +273,118 @@ class New(Project):
         self.assertEqual(rc, 64)
 
 
+class List(Project):
+    def put(self, rel, text="# A task\nbody\n"):
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        return ct.file_hash(p)
+
+    def ls(self):
+        rc, out = run("list", "--root", self.root)
+        self.assertEqual(rc, 0, out)
+        return out
+
+    def test_list_settled_unchanged_skipped(self):
+        h = self.put("tasks/a.md")
+        seed(self.root, [row("T-0001", "tasks/a.md", "Backlog", "#412", hash_=h)])
+        out = self.ls()
+        self.assertEqual((out["status"], out["candidates"], out["unchanged"], out["missing"]), ("read", [], 1, []))
+
+    def test_list_new_row_retried(self):
+        h = self.put("tasks/a.md")
+        seed(self.root, [row("T-0001", "tasks/a.md", "New", hash_=h)])
+        c = self.ls()["candidates"]
+        self.assertEqual([(x["id"], x["change"], x["card"]) for x in c], [("T-0001", "new", None)])
+
+    def test_list_changed_open_card(self):
+        self.put("tasks/checkout/a.md", "---\ntype: bug\npriority: high\n---\n# Cart 500\n")
+        seed(self.root, [row("T-0001", "tasks/checkout/a.md", "Building", "#412")])
+        c = self.ls()["candidates"][0]
+        self.assertEqual((c["change"], c["card"], c["id"], c["fingerprint"]), ("changed", "#412", "T-0001", "task|T-0001"))
+        self.assertEqual((c["title"], c["type"], c["priority"], c["feature"]), ("Cart 500", "bug", "high", "Ungrouped"))
+        self.assertEqual(c["hash"], ct.file_hash(self.root / "tasks/checkout/a.md"))
+
+    def test_list_reopen_done(self):
+        self.put("tasks/checkout/T-0004-empty-cart.md", "---\nid: T-0004\n---\n# Empty cart, again\n")
+        seed(self.root, [row("T-0004", "tasks/checkout/T-0004-empty-cart.md", "Done", "#412", feature="Checkout"),
+                         row("T-0004-1", "tasks/checkout/T-0004-empty-cart.md", "Done", "#431", parent="T-0004",
+                             feature="Checkout")])
+        out = self.ls()
+        self.assertEqual(len(out["candidates"]), 1, out)
+        c = out["candidates"][0]
+        self.assertEqual((c["change"], c["id"], c["parent"], c["parent_card"]), ("reopen", "T-0004-2", "T-0004", "#412"))
+        self.assertEqual((c["feature"], c["fingerprint"], c["card"]), ("Checkout", "task|T-0004-2", None))
+
+    def test_list_reopen_off_board(self):
+        self.put("tasks/a.md")
+        seed(self.root, [row("T-0001", "tasks/a.md", "Off board", "#9")])
+        c = self.ls()["candidates"][0]
+        self.assertEqual((c["change"], c["id"], c["parent_card"]), ("reopen", "T-0001-1", "#9"))
+
+    def test_list_changed_no_card_is_new(self):
+        self.put("tasks/a.md")
+        seed(self.root, [row("T-0001", "tasks/a.md", "Dropped")])
+        c = self.ls()["candidates"][0]
+        self.assertEqual((c["change"], c["id"]), ("new", "T-0001"))
+
+    def test_list_rename_with_id_safe(self):
+        h = self.put("tasks/moved/x.md", "---\nid: T-0001\n---\n# A\n")
+        seed(self.root, [row("T-0001", "tasks/old.md", "Backlog", "#412", hash_=h)])
+        out = self.ls()
+        self.assertEqual((out["candidates"], out["unchanged"], out["missing"]), ([], 1, []))
+
+    def test_list_deleted_file_missing(self):
+        (self.root / "tasks").mkdir()
+        seed(self.root, [row("T-0001", "tasks/gone.md", "Backlog", "#412"),
+                         row("T-0002", "tasks/gone2.md", "Missing", "#413")])
+        out = self.ls()
+        self.assertEqual((out["candidates"], out["missing"]), ([], ["T-0001"]))
+
+    def test_list_missing_file_returns(self):
+        h = self.put("tasks/back.md")
+        seed(self.root, [row("T-0001", "tasks/back.md", "Missing", "#412", hash_=h),
+                         row("T-0002", "tasks/back2.md", "Missing", hash_=self.put("tasks/back2.md"))])
+        c = {x["id"]: x["change"] for x in self.ls()["candidates"]}
+        self.assertEqual(c, {"T-0001": "changed", "T-0002": "new"})
+
+    def test_list_two_handwritten_get_two_ids(self):
+        self.put("tasks/a.md")
+        self.put("tasks/b.md", "no heading\n")
+        c = self.ls()["candidates"]
+        self.assertEqual([(x["id"], x["path"], x["title"], x["change"]) for x in c],
+                         [("T-0001", "tasks/a.md", "A task", "new"), ("T-0002", "tasks/b.md", "b", "new")])
+        self.assertEqual((c[0]["type"], c[0]["priority"], c[0]["parent"]), ("feature", "medium", None))
+
+    def test_list_feature_from_subfolder(self):
+        self.put("tasks/checkout/a.md")
+        self.assertEqual(self.ls()["candidates"][0]["feature"], "checkout")
+
+    def test_list_child_parent_card(self):
+        self.put("tasks/T-0007-1-x.md", "---\nid: T-0007-1\nparent: T-0007\n---\n# X\n")
+        self.put("tasks/T-0008-1-y.md", "---\nid: T-0008-1\nparent: T-0008\n---\n# Y\n")
+        seed(self.root, [row("T-0007", "tasks/T-0007-p.md", "Done", "#412"), row("T-0008", "tasks/T-0008-q.md", "New")])
+        (self.root / "tasks/T-0007-p.md").write_text("x")
+        (self.root / "tasks/T-0008-q.md").write_text("y")
+        c = {x["id"]: x for x in self.ls()["candidates"]}
+        self.assertEqual((c["T-0007-1"]["parent"], c["T-0007-1"]["parent_card"]), ("T-0007", "#412"))
+        self.assertEqual((c["T-0008-1"]["parent"], c["T-0008-1"]["parent_card"]), ("T-0008", None))
+
+    def test_list_ignores(self):
+        for rel in ["tasks/README.md", "tasks/_draft.md", "tasks/.x.md", "tasks/done/a.md", "tasks/notes.txt"]:
+            self.put(rel)
+        self.put("tasks/real.md")
+        self.assertEqual([x["path"] for x in self.ls()["candidates"]], ["tasks/real.md"])
+
+    def test_list_no_dir(self):
+        self.assertEqual(self.ls(), {"status": "empty"})
+
+    def test_list_broken_markers_exit_2(self):
+        self.put("tasks/a.md")
+        (self.root / "FEATURES.md").write_text(ct.END + "\n")
+        rc, out = run("list", "--root", self.root)
+        self.assertEqual(rc, 2, out)
+
+
 if __name__ == "__main__":
     unittest.main()
