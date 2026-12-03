@@ -9,7 +9,7 @@ import unittest
 
 KIT = Path(__file__).resolve().parents[1]
 CLI = KIT / 'scripts/super-board-skills-ready.py'
-CORE = ['super-board','super-build','super-qa','super-review','super-collect','visual','git-sync','ui-refine-loop','pr-security-review']
+CORE = ['super-board','super-build','super-qa','super-review','super-collect','super-task','visual','git-sync','ui-refine-loop','pr-security-review']
 
 class Readiness(unittest.TestCase):
     def setUp(self):

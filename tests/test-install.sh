@@ -27,7 +27,7 @@ decoys_intact() { [ "$(ls "$1/.claude/skills" | grep -c '^decoy')" -eq 3 ]; }
 unset CODEX_THREAD_ID CODEX_SESSION_ID SUPER_BOARD_HOST
 
 SKILLS="super-board super-build super-qa super-review"
-ALL_SKILLS="$SKILLS super-collect ui-refine-loop visual git-sync pr-security-review"
+ALL_SKILLS="$SKILLS super-collect super-task ui-refine-loop visual git-sync pr-security-review"
 
 # 1 — a fresh project: plain directories, nothing to preserve. Every primary and
 #     secondary skill lands, and both workflows.
@@ -416,4 +416,13 @@ doc = re.search(r"```json\n(.*?)```", open(sys.argv[1]).read(), re.S).group(1)
 sys.exit(0 if json.loads(doc) == json.load(open(sys.argv[2])) else 1)
 PY
 
-echo "PASS: test-install.sh (24 scenarios)"
+# 10 — run through a global symlink (relative link inside a linked dir): the pack is
+#      found from the real install.sh, not from the link's folder.
+T=$(mktemp -d); BIN=$(mktemp -d)
+ln -s "$(cd .. && pwd)/install.sh" "$BIN/real-link"
+ln -s real-link "$BIN/super-board-install"
+OUT=$(cd "$T" && "$BIN/super-board-install" --no-hooks 2>&1) || fail "symlinked install failed: $OUT"
+[ -f "$T/.claude/skills/super-board/SKILL.md" ] || fail "symlinked install: super-board skill missing"
+rm -rf "$T" "$BIN"
+
+echo "PASS: test-install.sh (25 scenarios)"

@@ -39,7 +39,7 @@ Surface: `🎯 Reading project: <owner>/<title> (#<n>), column "Ready"`.
 
 Before reading the board:
 
-- Confirm the main worktree is clean: `git status --porcelain` must be empty.
+- Confirm the main worktree is clean: `git status --porcelain -- . ':!FEATURES.md' ':!DECISIONS.md'` must be empty (FEATURES.md and DECISIONS.md are super-collect's task ledger, left uncommitted on purpose).
 - Confirm `gh auth status` works and the repo remote points at the expected GitHub repo.
 - Confirm `jq`, `git`, and `claude` are available.
 - Resolve and print `BUILD_LOOP_OWNER` and `BUILD_LOOP_PROJECT`.

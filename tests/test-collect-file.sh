@@ -101,6 +101,10 @@ case "$1 ${2:-}" in
     hits="${STUB_HITS:-[]}"
     echo "$hits" | jq '[{data:{repository:{issues:{totalCount:length,pageInfo:{hasNextPage:false,endCursor:null},nodes:.}}}}]' ;;
   "issue view")    echo "https://github.com/acme/app/issues/55" ;;
+  "api rate_limit") echo '{"resources":{"core":{"remaining":5000,"reset":0},"graphql":{"remaining":5000,"reset":0}}}' ;;
+  "api repos/acme/app/issues/412") echo 900412 ;;
+  "api -X")
+    case "$*" in *sub_issues*) [ "${STUB_SUBISSUE_FAIL:-}" = 1 ] && { echo "HTTP 404" >&2; exit 1; }; echo '{}' ;; esac ;;
   "issue create")
     prev=""
     for a in "$@"; do [ "$prev" = "--body-file" ] && [ -r "$a" ] && cat "$a" > "$BODY_LOG"; prev="$a"; done
@@ -263,6 +267,55 @@ is "all-state duplicate outage halts collector" 79 "$RC"
 WRITES=$(awk '/^(issue (create|comment|edit)|label create|project (item-add|item-edit)) /' "$GH_LOG")
 is "duplicate outage makes no mutations" "" "$WRITES"
 rm -f "$SB_GITHUB_HALT_FILE"
+
+echo "── tasks source (hand-written task files) and --parent"
+TASK=(--type feature --source tasks --title "Export CSV" --body-file "$WORK/fix.md" --fingerprint "task|T-0001")
+OUT=$(run "${TASK[@]}")
+is  "tasks dry-run plans a filing" "would-file|feature|Export CSV|Backlog" "$OUT"
+OUT=$(run "${TASK[@]}" --yes)
+is  "tasks files the issue" "412" "$OUT"
+has "labels collect:tasks" "$(cat "$GH_LOG")" "collect:tasks"
+has "stamps the task fingerprint" "$(cat "$BODY_LOG")" "super-collect-fingerprint: task|T-0001"
+lacks "no sub-issue call without --parent" "$(cat "$GH_LOG")" "sub_issues"
+is  "tasks fp must start task|" 64 "$(run --type feature --source tasks --title T --body-file "$WORK/fix.md" --fingerprint "err|x" >/dev/null; echo $?)"
+has "names the task| prefix" "$(cat "$WORK/err")" "must start with 'task|'"
+is  "--parent takes digits" 64 "$(run "${TASK[@]}" --parent abc >/dev/null; echo $?)"
+OUT=$(run --type feature --source tasks --title "Export CSV again" --body-file "$WORK/fix.md" --fingerprint "task|T-0001-1" --parent 300 --yes)
+is  "child returns the new issue" "412" "$OUT"
+has "links as a sub-issue of the parent" "$(cat "$GH_LOG")" "issues/300/sub_issues"
+has "sends the new issue's id" "$(cat "$GH_LOG")" "sub_issue_id=900412"
+has "checks quota before linking" "$(cat "$GH_LOG")" "api rate_limit"
+has "body names the parent" "$(cat "$BODY_LOG")" "Child of #300"
+CTX=$(awk '/^## Context/{on=1; next} /^## /{on=0} on' "$BODY_LOG")
+has "parent line sits in Context" "$CTX" "Child of #300"
+RC=0
+OUT=$(STUB_SUBISSUE_FAIL=1 run --type feature --source tasks --title "Export CSV again" --body-file "$WORK/fix.md" --fingerprint "task|T-0001-1" --parent 300 --yes) || RC=$?
+is  "link failure keeps exit 0" 0 "$RC"
+is  "link failure still prints the issue" "412" "$OUT"
+has "link failure is reported" "$(cat "$WORK/err")" "parent link failed #300"
+OUT=$(STUB_HITS='[{"number":301,"state":"OPEN","body":"task|T-0001-1"}]' run --type feature --source tasks --title T --body-file "$WORK/fix.md" --fingerprint "task|T-0001-1" --parent 300 --yes)
+is  "changed task comments on its open card" "301" "$OUT"
+lacks "no sub-issue link on a duplicate comment" "$(cat "$GH_LOG")" "sub_issues"
+
+echo "── review fixes: halt during the parent link, --link retry, portable awk"
+RC=0
+OUT=$(STUB_PAUSE_AFTER="api rate_limit" run --type feature --source tasks --title "Child" --body-file "$WORK/fix.md" --fingerprint "task|T-0001-2" --parent 300 --yes) || RC=$?
+is  "a halt during the link stops the run" 79 "$RC"
+is  "a halt during the link still prints the issue" "412" "$OUT"
+lacks "no sub-issue write after the halt" "$(cat "$GH_LOG")" "sub_issues"
+rm -f "$SB_GITHUB_HALT_FILE"
+is  "--link dry-run plans the link" "would-link|#412|#300" "$(run --link 412 --parent 300)"
+lacks "--link dry-run writes nothing" "$(cat "$GH_LOG")" "sub_issues"
+OUT=$(run --link 412 --parent 300 --yes)
+is  "--link prints the child" "412" "$OUT"
+has "--link links the child under the parent" "$(cat "$GH_LOG")" "issues/300/sub_issues"
+lacks "--link files nothing" "$(cat "$GH_LOG")" "issue create"
+is  "--link needs --parent" 64 "$(run --link 412 --yes >/dev/null; echo $?)"
+is  "--link takes digits" 64 "$(run --link x1 --parent 300 >/dev/null; echo $?)"
+RC=0; STUB_SUBISSUE_FAIL=1 run --link 412 --parent 300 --yes >/dev/null || RC=$?
+is  "--link failure exits 70" 70 "$RC"
+has "--link failure is reported" "$(cat "$WORK/err")" "parent link failed #300"
+lacks "awk has no interval expression (mawk-safe)" "$(grep -F '/^#{1,3}' "$SCRIPT")" "{1,3}"
 
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

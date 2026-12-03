@@ -347,11 +347,13 @@
   // live in .env — SENTRY_AUTH_TOKEN, POSTHOG_PERSONAL_API_KEY — never here.
   "collect": {
     // Sources `/super-collect` runs with no argument. Any of:
-    // "sentry", "posthog", "github", "prs", "architecture", plus the `name` of
+    // "sentry", "posthog", "github", "prs", "architecture", "tasks", plus the `name` of
     // any entry in `custom` below.
     "sources": ["sentry", "posthog", "github", "prs", "architecture", "linear"],
     // Default window in days when no --since is given. Default 14.
     "window_days": 14,
+    // Optional. Hand-written task files (`tasks` source), tracked in FEATURES.md. Default dir "tasks".
+    "tasks": { "dir": "tasks" },
     "sentry": {
       "org": "<sentry-org-slug>",
       "project": "<sentry-project-slug>",

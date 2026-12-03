@@ -42,7 +42,7 @@ from collections import OrderedDict
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import collect_common as cc  # noqa: E402
 
-BUILTIN = {"sentry", "posthog", "github", "prs", "architecture"}
+BUILTIN = {"sentry", "posthog", "github", "prs", "architecture", "tasks"}
 # Known apps → how to read them. MCP names are the usual server names; a project whose
 # server is called something else types it as "mcp:<name>".
 APPS = {

@@ -31,7 +31,15 @@
 
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Follow symlinks so a global link (e.g. ~/.local/bin/super-board-install -> install.sh)
+# still finds the pack. Plain loop: stock macOS readlink has no -f.
+SELF="${BASH_SOURCE[0]}"
+while [ -L "$SELF" ]; do
+  LINK_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+  SELF="$(readlink "$SELF")"
+  case "$SELF" in /*) ;; *) SELF="$LINK_DIR/$SELF" ;; esac
+done
+REPO_ROOT="$(cd "$(dirname "$SELF")" && pwd)"
 HOOKS=1
 PROTECT=0
 TARGET=""
@@ -55,7 +63,7 @@ TARGET="${TARGET:-$PWD}"
 # Primary: the board and its lanes. Secondary: standalone helpers the lanes
 # can call (visual, git-sync, ui-refine-loop, pr-security-review). Worktree cleanup (cleanup-wt) is a
 # hook, not a skill: it ships with the guard hooks below.
-PRIMARY_SKILLS="super-board super-build super-qa super-review super-collect"
+PRIMARY_SKILLS="super-board super-build super-qa super-review super-collect super-task"
 SECONDARY_SKILLS="visual git-sync ui-refine-loop pr-security-review"
 
 if [ ! -d "$TARGET" ]; then

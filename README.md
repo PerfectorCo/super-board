@@ -8,7 +8,7 @@
 
 <p>Stop babysitting coding agents: cards you drop in Ready come back as tested, reviewed PRs.</p>
 
-<p>9 skills (5 you type, 4 the board runs) · 9 commands · 6 guard hooks</p>
+<p>10 skills (6 you type, 4 the board runs) · 9 commands · 6 guard hooks</p>
 
 <p>
 <img alt="Version" src="https://img.shields.io/badge/version-3.3.0-1f883d?style=flat-square">
@@ -47,6 +47,27 @@ Or as a Claude Code plugin:
 /plugin marketplace add EricTechPro/super-board
 /plugin install super-board@super-board
 ```
+
+Or from a local copy of this repo, for example to try your own changes before they are released:
+
+```bash
+git clone https://github.com/EricTechPro/super-board.git
+cd super-board
+./install.sh /path/to/your-project
+```
+
+`install.sh` takes the same `--no-hooks`, `--protect-main` and `--hosts` flags as the one-liner.
+It does not fetch the helper skills (Matt Pocock's skills, `security-audit`); `/super-board onboard` adds them.
+Pull and re-run `./install.sh` to upgrade.
+
+To run it from any folder, link it onto your `PATH` once (from the repo folder):
+
+```bash
+ln -sf "$PWD/install.sh" ~/.local/bin/super-board-install   # any folder on your PATH works
+cd /path/to/your-project && super-board-install             # installs into the current folder
+```
+
+The link points at your clone, so `git pull` updates the command too.
 
 > [!NOTE]
 > The plugin ships the skills only. Run `/super-board:super-board onboard` and its 🔍 Checks step adds the guard hooks, scripts and workflows. Needs Claude Code, `gh`, `jq`, bash 3.2+ and Python 3.9+; the installer checks.
@@ -103,15 +124,16 @@ Add cards to `Ready`. The board drains on its own.
 
 ## Skills
 
-**9 skills (5 you type, 4 the board runs).** Uses [Matt Pocock skills](https://github.com/mattpocock/skills), ponytail, impeccable, humanizer, [Anthropic's security review](https://github.com/anthropics/claude-code-security-review) and [Cloudflare's security-audit](https://github.com/cloudflare/security-audit-skill).
+**10 skills (6 you type, 4 the board runs).** Uses [Matt Pocock skills](https://github.com/mattpocock/skills), ponytail, impeccable, humanizer, [Anthropic's security review](https://github.com/anthropics/claude-code-security-review) and [Cloudflare's security-audit](https://github.com/cloudflare/security-audit-skill).
 
 <!-- skills:start -->
-**You type — 5 skills**
+**You type — 6 skills**
 
 | Skill | What it does |
 |---|---|
 | [`/super-board`](skills/super-board/README.md) | Orchestrator: plans waves, runs Build → QA → Review, merges when green. |
 | [`/super-collect`](skills/super-collect/README.md) | Finds problems, verifies them, writes a findings doc for /to-spec and /to-tickets. |
+| [`/super-task`](skills/super-task/README.md) | Turns a brief file into a task in ./tasks and a FEATURES.md row. |
 | [`/ui-refine-loop`](skills/ui-refine-loop/README.md) | Critique → refine loop that polishes one page or component. |
 | [`/visual`](skills/visual/README.md) | One HTML page: branch recap, plan, or codebase map with diagrams. |
 | [`/git-sync`](skills/git-sync/README.md) | Commit per logical change, merge-pull, push without force, report. |
@@ -137,6 +159,7 @@ Each name links to that skill's README. Adding a skill? Write its `SKILL.md` and
 /super-board run <slug>       # drain the board
 /super-board stop             # stop workers
 /super-collect [source]       # find problems → findings doc → /to-spec
+/super-task <brief.md> [id]   # brief → task file → /super-collect tasks
 /ui-refine-loop <route>       # polish one page
 /visual [recap|plan|path]     # one HTML page
 /git-sync                     # commit, pull, push

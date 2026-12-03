@@ -39,7 +39,7 @@
       "id": "super-collect",
       "label": "/super-collect",
       "kind": "public",
-      "what": "Finds **problems** in one project from Sentry, PostHog, GitHub, merged PRs, architecture and any custom source. It writes ==one findings doc== and never builds or edits app code.",
+      "what": "Finds **problems** in one project from Sentry, PostHog, GitHub, merged PRs, architecture, hand-written tasks and any custom source. It writes ==one findings doc== and never builds or edits app code.",
       "when": "Use it when you want to know ==what keeps breaking==. Run /super-collect for every enabled source, or name some sources; --since sets the window.",
       "how": "It fetches each source for the window (default 14 days) and sends every candidate to **one fresh verifier**. Verified problems go into the **findings doc**. That doc ==hands off to /to-spec, then /to-tickets==, instead of filing straight to Backlog.",
       "source": [
@@ -51,9 +51,10 @@
         "github",
         "prs",
         "architecture",
+        "tasks",
         "custom"
       ],
-      "sublabel": "sentry · posthog · github · prs · architecture · custom",
+      "sublabel": "sentry · posthog · github · prs · architecture · tasks · custom",
       "opensView": "super-collect",
       "author": "EricTechPro"
     },
@@ -1561,6 +1562,45 @@
       ]
     },
     {
+      "id": "super-task",
+      "label": "/super-task",
+      "kind": "public",
+      "what": "Turns **a brief file** into a task file in `./tasks/` with an ID, and adds a ==New row in FEATURES.md==. It never touches GitHub or git.",
+      "when": "Use it when you ==already know the work== and wrote it down. Run /super-task <brief.md>, or add a parent ID (`T-0007`) to make a child task.",
+      "how": "A dry run shows the ID and path; on yes `collect_tasks.py new --yes` copies the brief to `tasks/[<feature>/]T-<id>-<slug>.md`, adds the FEATURES.md row and a DECISIONS.md line. The brief is copied, never moved. ==/super-collect tasks== then files it onto the board.",
+      "source": [
+        "_skills/vendor/super-board/skills/super-task/SKILL.md"
+      ],
+      "sublabel": "brief → task file",
+      "opensView": "super-task",
+      "author": "EricTechPro"
+    },
+    {
+      "id": "collect-tasks",
+      "label": "tasks ledger script",
+      "kind": "script",
+      "what": "`collect_tasks.py`: the **one script** that writes task files, FEATURES.md and DECISIONS.md. Used by /super-task and by the /super-collect tasks source.",
+      "when": "`new` runs from /super-task. `list` and `write` run when /super-collect includes tasks.",
+      "how": "`new` picks the next ID (`T-0012`, or child `T-0007-3`) and never overwrites. `list` reads FEATURES.md, then `tasks/` for paths and hashes: new, changed, reopen, moved or missing; ==no GitHub calls==. `write` takes the filing results and the board snapshot and rewrites the marker block (dry run until `--yes`). fp `task|<id>`.",
+      "source": [
+        "_skills/vendor/super-board/skills/super-collect/scripts/collect_tasks.py",
+        "_skills/vendor/super-board/skills/super-collect/SKILL.md",
+        "_skills/vendor/super-board/skills/super-task/SKILL.md"
+      ]
+    },
+    {
+      "id": "tasks-ledger",
+      "label": "tasks/ + FEATURES.md",
+      "kind": "board",
+      "what": "Hand-written tasks, **one Markdown file each** under `./tasks/`, and their record: FEATURES.md (one row per task, grouped by feature) and append-only DECISIONS.md.",
+      "when": "Written by /super-task, read and updated by /super-collect tasks.",
+      "how": "Only the `<!-- super-collect:tasks:begin/end -->` block of FEATURES.md is rewritten; text outside it is yours. Status, Card and PR ==come from the board==. Both root files are ==never committed== by super-collect, and the clean-tree checks ignore them.",
+      "source": [
+        "_skills/vendor/super-board/skills/super-collect/SKILL.md",
+        "_skills/vendor/super-board/skills/super-collect/scripts/collect_tasks.py"
+      ]
+    },
+    {
       "id": "git-sync",
       "label": "/git-sync",
       "kind": "public",
@@ -3034,6 +3074,41 @@
       "to": "security-audit",
       "label": "mentions for a whole-repo audit",
       "when": "never run by the lane; the user runs it on demand"
+    },
+    {
+      "id": "r-task-collect",
+      "from": "super-task",
+      "to": "super-collect",
+      "label": "task file",
+      "when": "/super-collect tasks files the new task onto the board"
+    },
+    {
+      "id": "t-ledger",
+      "from": "super-task",
+      "to": "collect-tasks",
+      "label": "runs new",
+      "when": "every run: dry run first, then `--yes` on confirm"
+    },
+    {
+      "id": "t-writes",
+      "from": "collect-tasks",
+      "to": "tasks-ledger",
+      "label": "writes",
+      "when": "task file, FEATURES.md row, DECISIONS.md line"
+    },
+    {
+      "id": "t-collect",
+      "from": "tasks-ledger",
+      "to": "super-collect",
+      "label": "tasks source",
+      "when": "/super-collect tasks reads FEATURES.md and tasks/"
+    },
+    {
+      "id": "c-tasks",
+      "from": "super-collect",
+      "to": "collect-tasks",
+      "label": "reads tasks",
+      "when": "tasks is requested or enabled; always the direct path to Backlog"
     }
   ],
   "views": [
@@ -3041,11 +3116,12 @@
       "id": "root",
       "parent": null,
       "title": "super-board pack",
-      "caption": "Two ways in. Ideas start at /grill-me or /wayfinder; bugs and errors start at /super-collect. Both meet at /to-spec and /to-tickets, then the ticket count picks the route. The tools on the right run on their own.",
+      "caption": "Two ways in. Ideas start at /grill-me or /wayfinder; bugs and errors start at /super-collect, and a brief you wrote becomes a task with /super-task. Both meet at /to-spec and /to-tickets, then the ticket count picks the route. The tools on the right run on their own.",
       "nodeIds": [
         "grill-me",
         "wayfinder",
         "super-collect",
+        "super-task",
         "to-spec",
         "to-tickets",
         "route-fork",
@@ -3120,7 +3196,8 @@
           "kind": "feeds",
           "when": "the board drains; /super-collect looks for the next problems",
           "loop": true
-        }
+        },
+        "r-task-collect"
       ],
       "intake": [
         {
@@ -3215,6 +3292,10 @@
         "security-audit": [
           9,
           3
+        ],
+        "super-task": [
+          0,
+          4
         ]
       },
       "nodeOverrides": {
@@ -3286,6 +3367,11 @@
           "label": "/security-audit",
           "sublabel": "Whole-repo audit",
           "emphasis": true
+        },
+        "super-task": {
+          "verbs": [],
+          "sublabel": "Brief → task file",
+          "emphasis": true
         }
       },
       "containers": [
@@ -3299,9 +3385,10 @@
         },
         {
           "id": "door-bugs",
-          "label": "Bugs and errors",
+          "label": "Bugs, errors and tasks",
           "nodeIds": [
-            "super-collect"
+            "super-collect",
+            "super-task"
           ]
         },
         {
@@ -3337,6 +3424,7 @@
         "ui-refine-loop",
         "visual",
         "git-sync",
+        "super-task",
         "security-audit",
         "hooks",
         "install"
@@ -3779,7 +3867,7 @@
           "id": "collect-fetch",
           "label": "Fetch sources",
           "kind": "step",
-          "what": "Fetch the enabled built-in sources. Include any custom sources added in onboard.",
+          "what": "Fetch the enabled built-in sources, hand-written tasks included. Include any custom sources added in onboard.",
           "when": "When /super-collect runs for the project. Use the requested window or the default 14 days.",
           "how": "Read the selected adapters and findings. Send each candidate to a fresh verifier.",
           "source": [
@@ -3873,6 +3961,11 @@
         {
           "label": "Architecture",
           "mark": "◇",
+          "to": "collect-fetch"
+        },
+        {
+          "label": "Tasks",
+          "mark": "▤",
           "to": "collect-fetch"
         },
         {
@@ -5288,6 +5381,7 @@
         "gh-issues",
         "collect-prs",
         "improve-codebase-architecture",
+        "collect-tasks",
         "collect-custom"
       ],
       "edges": [
@@ -5315,6 +5409,11 @@
           "from": "collect-fetch",
           "to": "improve-codebase-architecture",
           "label": "architecture"
+        },
+        {
+          "from": "collect-fetch",
+          "to": "collect-tasks",
+          "label": "tasks"
         },
         {
           "from": "collect-fetch",
@@ -5382,7 +5481,7 @@
       "id": "collect-submit",
       "parent": "super-collect",
       "title": "Hand-off · findings doc, spec, tickets",
-      "caption": "Verified problems go into one findings doc, then /to-spec and /to-tickets. 1–5 tickets go to /implement-spec once you say yes; 6 or more go to Backlog. --direct, scheduled runs and a missing /to-spec or /to-tickets file straight to Backlog. GitHub issues are adopted as they are.",
+      "caption": "Verified problems go into one findings doc, then /to-spec and /to-tickets. 1–5 tickets go to /implement-spec once you say yes; 6 or more go to Backlog. --direct, scheduled runs, hand-written tasks and a missing /to-spec or /to-tickets file straight to Backlog. GitHub issues are adopted as they are.",
       "nodeIds": [
         "collect-submit",
         "findings-doc",
@@ -5689,6 +5788,23 @@
         "gs-base",
         "gs-conflict",
         "gs-push"
+      ]
+    },
+    {
+      "id": "super-task",
+      "parent": "root",
+      "title": "/super-task · brief to task file",
+      "caption": "Standalone and local: no GitHub, no git. /super-collect tasks files the task onto the board later.",
+      "nodeIds": [
+        "super-task",
+        "collect-tasks",
+        "tasks-ledger",
+        "super-collect"
+      ],
+      "edges": [
+        "t-ledger",
+        "t-writes",
+        "t-collect"
       ]
     },
     {
