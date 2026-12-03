@@ -59,7 +59,7 @@ for vid in ("merge-policy", "size-cap", "needs-you", "usage-pause", "guard-prote
     assert cursor["id"] == "super-board-run", f"{vid}: policy is detached from the run"
 
 # Root (two doors, the route fork, the board, side tools) and verb chooser offer decisions, not state/scripts.
-for vid, limit in (("root", 16), ("super-board", 6)):
+for vid, limit in (("root", 17), ("super-board", 6)):
     view = views[vid]
     assert len(view["nodeIds"]) <= limit, f"{vid}: overly wide summary"
     assert all(nodes[nid]["kind"] in {"public", "lane", "external", "verb", "step"} for nid in view["nodeIds"]), f"{vid}: implementation clutter"

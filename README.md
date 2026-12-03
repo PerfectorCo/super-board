@@ -159,6 +159,7 @@ Each name links to that skill's README. Adding a skill? Write its `SKILL.md` and
 /super-board run <slug>       # drain the board
 /super-board stop             # stop workers
 /super-collect [source]       # find problems → findings doc → /to-spec
+/super-task <brief.md> [id]   # brief → task file → /super-collect tasks
 /ui-refine-loop <route>       # polish one page
 /visual [recap|plan|path]     # one HTML page
 /git-sync                     # commit, pull, push
