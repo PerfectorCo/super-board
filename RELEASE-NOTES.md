@@ -1,5 +1,23 @@
 # Release notes
 
+## v3.4.0 — 2026-12-03
+
+Briefs become tasks, and tasks become board cards.
+
+- ✨ **`/super-task <brief.md> [<parent-id>]`** turns any Markdown brief into a task file in
+  `./tasks` with a generated ID (`T-0001`, or a child `T-0007-1` under a parent) and a New row
+  in `FEATURES.md`. Dry run first, then write on confirm. No GitHub, no git.
+- ✨ **`/super-collect tasks`** files task files onto the board. `collect_tasks.py` (`new`,
+  `list`, `sync`, `write`) keeps `FEATURES.md` and `DECISIONS.md` in step; a child task is
+  linked as a sub-issue of its parent via the filer's new `--parent <issue#>`. Fingerprint
+  `task|<task-id>`. The ledger files are exempt from the clean-tree check.
+- ✨ **`install.sh` works through a symlink on your `PATH`** (e.g. `~/.local/bin/super-board-install`).
+  The README documents installing from a clone.
+- 💄 **Landing page:** Pause/Play for the Watch the board demo and the skill map; the numbered
+  step legend is gone. Reduced motion still shows the still board with no button.
+- 🧪 `test_collect_tasks.py`; the collect evals' gh stub answers the filer's issue-history read
+  and the graders match fingerprints.
+
 ## v3.3.0 — 2026-10-27
 
 The security check moves to QA, and `/super-collect` hands its findings to Matt Pocock's planning chain.

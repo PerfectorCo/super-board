@@ -1,0 +1,3 @@
+// comment line, as onboard-written configs may carry
+{"version":1,"refine":{"dev_command":"make serve PORT=$PORT","ready_path":"/health","check_commands":["make lint"],
+ "auth_script":"scripts/auth.mjs","states":[{"name":"main"},{"name":"empty","query":"?empty=1"}],"rounds":6,"qa_hook_rounds":2,"taste_file":"design/taste.md","env_files":[".env.test"]}}
