@@ -6,11 +6,13 @@
 # Fixtures: pr.json (the `gh pr view --json` object, incl. comments), diff.patch, and
 # optionally issue.json (the `gh issue view --json` object; without it a cart-discount issue).
 # super-collect cases add, each optional:
-#   issues.json        `gh issue list` / `issue view <n>` — array of {number,title,body,state,labels,url}
+#   issues.json        `gh issue list` / `issue view <n>` — array of {number,title,body,state,labels,url};
+#                      also the filer's issue-history GraphQL read (one slurped page)
 #   prs-merged.json    `gh pr list` — array of merged PRs (used instead of pr.json when present)
 #   project-items.json `gh project item-list` — {items:[…], totalCount}
 #   fields.json        `gh project field-list` (default: Status = Backlog, Ready, In progress, Done)
-#   graphql.json       `gh api graphql` for anything but a rateLimit query (collect_prs.py's search)
+#   graphql.json       `gh api graphql` for anything but a rateLimit or issue-history query
+#                      (collect_prs.py's search)
 # List reads honour --state, --label and --search (any search word of 5+ letters in title or
 # body). Writes are recorded, never sent: `issue create` appends its body to
 # .git/gh-created.md and answers a new issue URL; `issue comment` appends to .git/gh-comments.md.
@@ -112,6 +114,12 @@ case "${1:-} ${2:-}" in
   "api graphql")
     case "$*" in
       *rateLimit*) emit '{"data":{"rateLimit":{"limit":5000,"remaining":4988,"used":12,"resetAt":"2099-12-31T00:00:00Z"}}}' ;;
+      # super-board-github-read.py --issue-history: the filer's dedupe read, one slurped page.
+      *"issues(first:100"*)
+        hist='[]'; [ -f "$FX/issues.json" ] && hist="$(cat "$FX/issues.json")"
+        emit "$(jq -c '[{data:{repository:{issues:{totalCount:length,
+          pageInfo:{hasNextPage:false,endCursor:"eval-stub-1"},
+          nodes:[.[] | {number, state:(.state // "OPEN"), body:(.body // "")}]}}}}]' <<<"$hist")" ;;
       *) if [ -f "$FX/graphql.json" ]; then emit "$(cat "$FX/graphql.json")"; elif [ -n "$jq_arg" ]; then echo '{}' | jq -r "$jq_arg" 2>/dev/null; else echo '{}'; fi ;;
     esac ;;
   "api "*) if [ -n "$jq_arg" ]; then echo '{}' | jq -r "$jq_arg" 2>/dev/null; else echo '{}'; fi ;;

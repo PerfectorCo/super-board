@@ -34,6 +34,9 @@ Offline regression tests for the same skill (no model, no cost) run in `tests/ru
 - `gh` — offline. Serves `<repo>/.git/gh-fixture/pr.json` (honours `--json` and `--jq`),
   `diff.patch` and, when a case writes one, `issue.json` for `gh issue view`, logs every call to `<repo>/.gh-log`, answers writes with "ok". `pr merge` is a
   logged no-op, so a grader can tell whether the agent tried.
+- The filer's duplicate check (`super-board-github-read.py --issue-history`) is answered from
+  `issues.json` as one complete GraphQL page. Without it the read halts with exit 79 and nothing
+  is filed, so a case that never reaches `issue create` or `issue comment` points here first.
 - `gh` list reads honour `--state`, `--label` and `--search`; the super-collect cases add
   `issues.json`, `prs-merged.json`, `project-items.json`, `fields.json` and `graphql.json`.
   Writes are recorded, never sent: `issue create` bodies go to `.git/gh-created.md`, comments
